@@ -3,7 +3,8 @@ import { policySlots } from './policies.js';
 
 const SLATES = [['school', 'growth', 'transit'], ['clinic', 'jobs', 'access']];
 const DAYS = 180;
-const HAPPINESS = [0, 55, 65];
+const HAPPINESS = [0, 55, 65, 70, 70, 70];
+const BONDS = [300, 450, 600, 1500, 2500, 4000];
 
 function nearStops({ kind, level, cover }) {
   let residents = 0;
@@ -13,36 +14,37 @@ function nearStops({ kind, level, cover }) {
 }
 
 // Beyond a metropolis, switch from expansion to sustaining service and happiness together.
+// ramp is how much of a step each win adds: services open in a day, so they climb faster than homes and jobs can grow.
 export const PLEDGES = {
   school: {
     name: 'School places', unit: 'residents served', tool: 'school', view: 'services',
     hint: `Power a school near a road, within ${SERVICE_REACH} tiles of homes without one.`,
-    count: (w) => w.schoolResidents, step: 60, cap: 8000,
+    count: (w) => w.schoolResidents, step: 60, ramp: 1, cap: 8000,
   },
   clinic: {
     name: 'Local care', unit: 'residents served', tool: 'clinic', view: 'services',
     hint: `Power a clinic near a road, within ${SERVICE_REACH} tiles of homes without one.`,
-    count: (w) => w.clinicResidents, step: 60, cap: 8000,
+    count: (w) => w.clinicResidents, step: 60, ramp: 1, cap: 8000,
   },
   growth: {
     name: 'Room to grow', unit: 'residents', tool: 'res', view: 'land',
     hint: 'Zone homes by powered roads. Add jobs and parks to attract families.',
-    count: (w) => w.population, step: 120, cap: 8000,
+    count: (w) => w.population, step: 120, ramp: 0.4, cap: 8000,
   },
   jobs: {
     name: 'Job openings', unit: 'jobs', tool: 'com', view: 'land',
     hint: 'Zone shops near homes or industry away from them. Supply roads and power.',
-    count: (w) => w.jobs, step: 60, cap: 4400,
+    count: (w) => w.jobs, step: 60, ramp: 0.4, cap: 4400,
   },
   transit: {
     name: 'Rush hour', unit: 'riders/day', tool: 'bus', view: 'transit',
     hint: 'Link homes to jobs on one line. Add vehicles to shorten waits.',
-    count: (w) => w.transport.riders, step: 40, cap: 1500,
+    count: (w) => w.transport.riders, step: 40, ramp: 0.4, cap: 1500,
   },
   access: {
     name: 'A short walk', unit: 'residents near stops', tool: 'bus', view: 'transit',
     hint: 'Run a bus line within 3 tiles of homes outside the transit map’s colored areas.',
-    count: nearStops, step: 120, cap: 8000,
+    count: nearStops, step: 120, ramp: 0.4, cap: 8000,
   },
 };
 
@@ -51,20 +53,24 @@ export function createCouncil() {
   return { won: 0, round: 0, policies: [], active: null, records };
 }
 
+// Tiers start at 2 and 5 wins with the policy slots, then every 3 wins, so difficulty outlasts the unlocks.
+const tierOf = (won) => won < 2 ? 0 : won < 5 ? 1 : Math.min(5, 2 + Math.floor((won - 5) / 3));
+
 function offer(w, id, goal) {
-  const { name, unit, tool, view, hint, count, step, cap } = PLEDGES[id];
+  const { name, unit, tool, view, hint, count, step, ramp, cap } = PLEDGES[id];
   const current = count(w), record = w.council.records[id];
-  const tier = policySlots(w) - 1;
+  const { won } = w.council, tier = tierOf(won);
   if (goal === undefined) {
+    const stretch = won < 2 ? 1 : 1 + Math.min(won, 10) * ramp;
     const scale = Math.max(0.2, Math.min(1, w.population / 1000));
-    goal = Math.min(cap, Math.max(current, record) + Math.ceil(step * scale * (1 + tier / 2)));
+    goal = Math.min(cap, Math.max(current, record) + Math.ceil(step * scale * stretch));
   }
   const sustain = goal === cap;
   return {
     id, name, unit, current, goal, tool, view, hint, days: DAYS,
     hold: sustain ? 60 : 10 + tier * 5,
     minHappy: sustain ? 75 : HAPPINESS[tier],
-    bond: 300 + tier * 150, reward: 1500 + tier * 750,
+    bond: BONDS[tier], reward: 1500 + tier * 750,
   };
 }
 

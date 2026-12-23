@@ -20,6 +20,7 @@ function town(centres = [32]) {
     }
     w.kind[idx(x + 2, 33)] = KIND.IND;
     w.level[idx(x + 2, 33)] = 3;
+    w.money += T.wind.cost;
     assert.ok(applyTool(w, T.wind, x, 33));
   }
   return w;
@@ -126,14 +127,14 @@ test('losing coverage or going into debt breaks the streak; a partial streak exp
 });
 
 test('five kept pledges unlock two policy slots, longer holds and binding happiness floors', () => {
-  const centres = [16, 32, 48], w = town(centres);
+  // Each district has 20 residents; the third, fourth and fifth pledges need two or three more of them.
+  const centres = [8, 17, 26, 35, 44, 53], w = town(centres), districts = [[0], [0], [1, 2], [1, 2, 3], [3, 4, 5]];
   w.money = 20000;
   setTax(w, 0);
   for (let n = 0; n < 5; n++) {
     const p = offers(w)[0];
     assert.ok(acceptPledge(w, p.id).ok);
-    const x = centres[Math.floor(n / 2)] + (p.tool === 'school' ? -1 : 1);
-    assert.ok(applyTool(w, T[p.tool], x, 33));
+    for (const d of districts[n]) assert.ok(applyTool(w, T[p.tool], centres[d] + (p.tool === 'school' ? -1 : 1), 33));
     if (n === 2) {
       assert.equal(p.minHappy, 55);
       assert.ok(p.hold > 10);
@@ -152,6 +153,25 @@ test('five kept pledges unlock two policy slots, longer holds and binding happin
   assert.equal(policySlots(w), 3);
   assert.equal(offers(w)[0].minHappy, 65);
   assert.ok(offers(w)[0].hold > 15);
+});
+
+test('pledges keep getting harder after the last policy unlock, and one signed under easier targets still loads', () => {
+  const w = town(), slates = [];
+  w.population = 2000;
+  for (const won of [0, 2, 5, 8, 11, 14]) {
+    w.council.won = w.council.round = won;
+    slates.push(offers({ ...w, council: { ...w.council, round: 0 } }));
+  }
+  for (let n = 1; n < slates.length; n++) slates[n].forEach((p, i) => {
+    const before = slates[n - 1][i];
+    assert.ok(p.bond > before.bond && p.hold > before.hold && p.reward > before.reward && p.minHappy >= before.minHappy);
+    assert.ok(p.goal > before.goal || p.goal - p.current === before.goal - before.current);
+    assert.ok(p.hold < p.days / 2 && p.minHappy < 75);
+  });
+  // Previously live rules at five wins: 120 more pupils than the 204 on record.
+  w.council = { won: 5, round: 6, policies: [], records: { ...w.council.records, school: 204 }, active: { id: 'school', goal: 324, remaining: 90, streak: 19 } };
+  assert.ok(offers(w)[0].goal > 324);
+  assert.deepEqual(deserialize(serialize(w)).council, w.council);
 });
 
 test('transit access counts residents once, even by two stops, and excludes broken lines', () => {

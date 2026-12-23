@@ -106,7 +106,7 @@ export function deserialize(text) {
   return world;
 }
 
-// Validate against the empty city: its offers are the minimum possible goals, even if the town has shrunk.
+// The smallest first-tier step bounds the goal, so pledges signed under earlier, easier targets still load.
 function readCouncil(world, data) {
   if (!data || !int(Number.MAX_SAFE_INTEGER)(data.round) || !int(data.round)(data.won)) throw bad('council');
   const { won, round, policies, records, active } = data;
@@ -130,9 +130,11 @@ function readCouncil(world, data) {
   if (active === null) return;
   if (!active || Object.keys(active).length !== 4) throw bad('council pledge');
   const { id, goal, remaining, streak } = active;
-  const minimum = offers(world).find((p) => p.id === id);
-  if (!minimum || !int(PLEDGES[id].cap)(goal) || goal < minimum.goal ||
-      !int(minimum.days)(remaining) || !remaining || !int(minimum.days - remaining)(streak)) throw bad('council pledge');
+  const terms = offers(world).find((p) => p.id === id);
+  if (!terms) throw bad('council pledge');
+  const { cap, step } = PLEDGES[id];
+  if (!int(cap)(goal) || goal < Math.min(cap, records[id] + Math.ceil(step * 0.2)) ||
+      !int(terms.days)(remaining) || !remaining || !int(terms.days - remaining)(streak)) throw bad('council pledge');
   c.active = { id, goal, remaining, streak };
   if (streak >= activePledge(world).hold) throw bad('council streak');
 }
