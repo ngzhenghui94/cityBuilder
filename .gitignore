@@ -1,0 +1,7 @@
+node_modules
+# No trailing slash: dist is a symlink into the site repo.
+dist
+.impeccable
+.env*
+.DS_Store
+*.log

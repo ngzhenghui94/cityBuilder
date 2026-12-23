@@ -1,0 +1,21 @@
+{
+  "name": "city-builder",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build --base ./",
+    "preview": "vite preview",
+    "test": "node --test",
+    "smoke": "node scripts/smoke.mjs",
+    "postbuild": "sh scripts/publish.sh"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^25.18.1",
+    "vite": "^8.3.8"
+  }
+}

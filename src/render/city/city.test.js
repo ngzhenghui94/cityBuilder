@@ -1,0 +1,135 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import { SIZE, N, KIND, idx } from '../../sim/constants.js';
+import { createModels } from './models.js';
+import { roadGeometry } from './roads.js';
+import { Batch } from './batch.js';
+import { createTraffic } from './traffic.js';
+
+const box = (geo) => { geo.computeBoundingBox(); return geo.boundingBox; };
+
+test('every model fits its tile and sits on the ground', () => {
+  const m = createModels();
+  const all = [...m.res.flat(), ...m.com.flat(), ...m.ind.flat(), ...m.lots, ...m.park, m.coal, m.windTower, m.school, m.clinic];
+  for (const [k, model] of all.entries()) {
+    const b = box(model.geo);
+    assert.ok(b.min.x >= -0.5 && b.max.x <= 0.5 && b.min.z >= -0.5 && b.max.z <= 0.5, `model ${k} overhangs its tile`);
+    assert.ok(b.min.y >= 0 && b.max.y < 3 && model.h > 0, `model ${k} height`);
+  }
+  for (let k = 0; k < 32; k++) {
+    const b = box(roadGeometry(k & 15, k > 15));
+    assert.ok(b.min.x >= -0.5 && b.max.x <= 0.5 && b.min.z >= -0.5 && b.max.z <= 0.5, `road ${k} overhangs its tile`);
+  }
+});
+
+test('a batch keeps its instances when it grows', () => {
+  const bt = new Batch(new THREE.Scene(), new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), { tint: true, seed: true, cap: 2 });
+  for (let k = 0; k < 9; k++) { const s = bt.slot(); bt.put(s, k, 0, 0, 1, 0, 1, 1); bt.sd[s] = k; }
+  bt.upload(true);
+  assert.equal(bt.mesh.count, 9);
+  assert.ok(bt.cap >= 9);
+  for (let k = 0; k < 9; k++) assert.deepEqual([bt.m[k * 16 + 12], bt.sd[k]], [k, k]);
+});
+
+test('cars stay on roads, also after a road is bulldozed', () => {
+  const world = { kind: new Uint8Array(N), terrain: new Uint8Array(N), population: 5000 };
+  for (let k = 10; k <= 20; k++) for (const [x, y] of [[k, 10], [k, 20], [10, k], [20, k], [15, k], [k + 11, 15]]) world.kind[idx(x, y)] = KIND.ROAD;
+  const scene = new THREE.Scene(), traffic = createTraffic(scene, new THREE.MeshBasicMaterial());
+  const cars = scene.children[0], list = new Int32Array(N);
+  const relist = () => { let n = 0; for (let i = 0; i < N; i++) if (world.kind[i] === KIND.ROAD) list[n++] = i; traffic.setRoads(world, list, n); };
+  const drive = (steps) => {
+    for (let s = 0; s < steps; s++) {
+      traffic.update(1 / 30, 0);
+      for (let c = 0; c < cars.count; c++) {
+        const x = cars.instanceMatrix.array[c * 16 + 12] + SIZE / 2, z = cars.instanceMatrix.array[c * 16 + 14] + SIZE / 2;
+        // 1e-4 inwards: a car exactly on a tile edge belongs to either side
+        const on = [-1e-4, 1e-4].some((e) => world.kind[idx(Math.floor(x + e), Math.floor(z + e))] === KIND.ROAD);
+        assert.ok(on, `car ${c} left the road at ${x}, ${z}`);
+      }
+    }
+  };
+  relist();
+  assert.ok(cars.count > 10);
+  drive(1500);
+  for (let k = 12; k <= 18; k++) world.kind[idx(k, 10)] = KIND.NONE;
+  relist();
+  traffic.update(1 / 30, 0); // cars heading for the gap respawn on their next tile change
+  drive(1500);
+});
+
+test('cars queue and stop for people instead of driving through them', () => {
+  const world = { kind: new Uint8Array(N), terrain: new Uint8Array(N), population: 3000 };
+  for (let k = 10; k <= 30; k++) for (const j of [10, 15, 20, 25, 30]) world.kind[idx(k, j)] = world.kind[idx(j, k)] = KIND.ROAD;
+  const scene = new THREE.Scene(), mat = new THREE.MeshBasicMaterial();
+  const cars = createTraffic(scene, mat), people = createTraffic(scene, mat, true);
+  const list = new Int32Array(N);
+  let n = 0;
+  for (let i = 0; i < N; i++) if (world.kind[i] === KIND.ROAD) list[n++] = i;
+  cars.setRoads(world, list, n);
+  people.setRoads(world, list, n);
+  const nc = scene.children[0].count, np = scene.children[1].count;
+  let samples = 0, crashes = 0, run = 0;
+  for (let s = 0; s < 3000; s++) {
+    cars.update(1 / 30, 0, [cars, people]);
+    people.update(1 / 30, 0, [cars]);
+    if (s < 60 || s % 10) continue; // the first second sorts out cars spawned on top of each other
+    samples++;
+    for (let i = 0; i < nc; i++) {
+      for (let j = i + 1; j < nc; j++) if (Math.hypot(cars.X[i] - cars.X[j], cars.Z[i] - cars.Z[j]) < 0.12) crashes++;
+      for (let j = 0; j < np; j++) if (Math.hypot(cars.X[i] - people.X[j], cars.Z[i] - people.Z[j]) < 0.07) run++;
+    }
+  }
+  assert.ok(nc > 40 && np > 40);
+  assert.ok(crashes / samples < 0.2, `${crashes} car overlaps in ${samples} samples`);
+  assert.ok(run / samples < 0.05, `${run} people run over in ${samples} samples`);
+});
+
+test('rail pieces, stations, crossings and shelters fit their tile', async () => {
+  const { railGeometry, crossingGeometry, stationGeometry, shelterGeometry, armGeometry } = await import('./rails.js');
+  const pieces = [...Array.from({ length: 32 }, (_, k) => railGeometry(k & 15, k > 15)), crossingGeometry(0.35), crossingGeometry(0.43), stationGeometry(), shelterGeometry()];
+  for (let k = 0; k < 32; k++) pieces.push(roadGeometry(k & 15, k > 15, true)); // avenues
+  for (const [k, geo] of pieces.entries()) {
+    const b = box(geo);
+    assert.ok(b.min.x >= -0.5 && b.max.x <= 0.5 && b.min.z >= -0.5 && b.max.z <= 0.5, `piece ${k} overhangs its tile`);
+    assert.ok(b.max.y < 1, `piece ${k} height`);
+  }
+  assert.ok(box(armGeometry()).max.x <= 1.001, 'a barrier arm is one unit long, scaled per crossing');
+});
+
+test('buses and trains keep to their line, and crossing barriers drop for trains', async () => {
+  const { createTransit } = await import('./transit.js');
+  const { loopPath } = await import('../../sim/transport.js');
+  const { ROADF } = await import('../../sim/constants.js');
+  const world = { kind: new Uint8Array(N), level: new Uint8Array(N), terrain: new Uint8Array(N), lines: [] };
+  for (let x = 10; x <= 30; x++) world.kind[idx(x, 20)] = KIND.RAIL;
+  for (const x of [12, 28]) world.kind[idx(x, 20)] = KIND.STATION;
+  for (let y = 15; y <= 25; y++) world.kind[idx(20, y)] = KIND.ROAD;
+  world.level[idx(20, 20)] = ROADF.RAILX; // the north-south road crosses the east-west track
+  for (let x = 20; x <= 26; x++) world.kind[idx(x, 15)] = world.kind[idx(x, 25)] = KIND.ROAD;
+  for (let y = 15; y <= 25; y++) world.kind[idx(26, y)] = KIND.ROAD;
+  world.level[idx(26, 20)] = ROADF.RAILX; // a second crossing
+  const line = (id, mode, stops, vehicles) => ({ id, mode, stops, vehicles, color: id, ok: true, ...((p) => ({ path: p.path, stopAt: p.at }))(loopPath(world, mode, stops)) });
+  world.lines = [line(1, 'train', [idx(12, 20), idx(28, 20)], 2), line(2, 'bus', [idx(20, 16), idx(26, 24)], 3)];
+  const scene = new THREE.Scene(), transit = createTransit(scene, new THREE.MeshBasicMaterial());
+  transit.setWorld(world, transit.crossingsOf(world));
+  const [buses, cabs, coaches] = scene.children;
+  const on = (mesh, ok) => {
+    for (let c = 0; c < mesh.count; c++) {
+      const x = mesh.instanceMatrix.array[c * 16 + 12] + SIZE / 2, z = mesh.instanceMatrix.array[c * 16 + 14] + SIZE / 2;
+      const fits = [-1e-4, 1e-4].some((e) => ok(world.kind[idx(Math.floor(x + e), Math.floor(z + e))]));
+      assert.ok(fits, `vehicle ${c} left its line at ${x.toFixed(2)}, ${z.toFixed(2)}`);
+    }
+  };
+  let down = 0, up = 0;
+  for (let f = 0; f < 3000; f++) {
+    transit.update(1 / 30, 0, null);
+    on(buses, (k) => k === KIND.ROAD);
+    on(cabs, (k) => k === KIND.RAIL || k === KIND.STATION || k === KIND.ROAD);
+    on(coaches, (k) => k === KIND.RAIL || k === KIND.STATION || k === KIND.ROAD);
+    transit.closed[idx(20, 20)] ? down++ : up++;
+  }
+  assert.equal(buses.count, 3);
+  assert.equal(cabs.count, 4, 'two trains, a cab at each end');
+  assert.ok(down > 30 && up > 300, `the crossing closes for trains and opens after (${down} frames down, ${up} up)`);
+});
