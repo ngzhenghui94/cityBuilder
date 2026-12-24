@@ -39,6 +39,40 @@ function facing(w, i, size) {
   return v & 3;
 }
 
+const isRoad = (w, x, y) => inBounds(x, y) && w.kind[y * SIZE + x] === KIND.ROAD;
+
+// The two open sides of a road tile drawn as a curve, as the step from its centre to the tile corner the
+// curve goes round (doubled), or null for any other road.
+function bend(w, x, y) {
+  if (!isRoad(w, x, y) || w.terrain[y * SIZE + x] === TERRAIN.WATER) return null;
+  const n = isRoad(w, x, y - 1), e = isRoad(w, x + 1, y), s = isRoad(w, x, y + 1), o = isRoad(w, x - 1, y);
+  return n !== s && e !== o ? [e ? 1 : -1, s ? 1 : -1] : null;
+}
+
+// Where a small building stands on its lot: shifted, turned and sized a little differently from its neighbours,
+// and facing the middle of the curve when its road bends. Drawing only: the lot itself stays on the grid.
+export function looseSite(w, i) {
+  const x = i % SIZE, y = (i / SIZE) | 0, hash = Math.imul(i + 1, 0x9e3779b1) ^ Math.imul(w.variant[i] + 1, 0x85ebca6b);
+  const vary = (shift) => (((hash >>> shift) & 255) / 255) * 2 - 1; // -1..1
+  const dir = FACING.indexOf(facing(w, i, 1));
+  let ax = DX[dir], az = DZ[dir];
+  // on the inside of a bend: face the corner of the lot the road goes round
+  let inside = false;
+  for (let k = 0; k < 4 && !inside; k++) {
+    const sx = k & 1 ? 1 : -1, sy = k & 2 ? 1 : -1, b = bend(w, x + sx, y + sy);
+    if (b && b[0] === -sx && b[1] === -sy) [ax, az, inside] = [sx, sy, true];
+  }
+  if (!inside) {
+    const b = bend(w, x + ax, y + az);
+    if (b) [ax, az] = [ax * 2 + b[0], az * 2 + b[1]];
+  }
+  const angle = Math.atan2(ax, az) + vary(0) * 0.12;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  const scale = Math.min(0.97 + vary(8) * 0.06, 1.12 / (Math.abs(cos) + Math.abs(sin))); // a turned lawn must still fit its lot
+  const along = vary(16) * 0.05, out = vary(24) * 0.03;
+  return { cos, sin, scale, dx: cos * along + sin * out, dz: cos * out - sin * along };
+}
+
 // Only the north-west part emits an instance. Different parts can supply the power and the road.
 export function buildingSite(w, i) {
   const size = sizeOf(w.kind[i]);
@@ -176,7 +210,7 @@ export function createCityLayer(scene) {
   // Per-tile render state, kept across syncs so we can tell what changed and animate it.
   const key = new Uint16Array(N); // what was drawn here last sync
   const tDef = new Int16Array(N).fill(-1), tSlot = new Int32Array(N);
-  const tCos = new Float32Array(N), tSin = new Float32Array(N), tSy = new Float32Array(N);
+  const tCos = new Float32Array(N), tSin = new Float32Array(N), tSy = new Float32Array(N), tScale = new Float32Array(N);
   const popT = new Float32Array(N).fill(1); // 0..1 pop-in progress, 1 = settled
   // road tiles meeting the highway head-on: 1 + the side it is on, + RAMP when drawn as slip roads (see traffic.js)
   const gate = new Int8Array(N);
@@ -188,7 +222,9 @@ export function createCityLayer(scene) {
   // (Re)write the model instance of tile i at pop progress p.
   function place(i, p, x, z) {
     const e = p < 1 ? easeOutBack(p) : 1;
-    defs[tDef[i]].batch.put(tSlot[i], x, 0, z, tCos[i], tSin[i], 0.55 + 0.45 * e, tSy[i] * e);
+    // turned lawns can overlap at a corner: a hair of height each keeps them from flickering
+    const y = tScale[i] === 1 ? 0 : (i % SIZE % 3 + ((i / SIZE) | 0) % 3 * 3) * 0.0012;
+    defs[tDef[i]].batch.put(tSlot[i], x, y, z, tCos[i], tSin[i], (0.55 + 0.45 * e) * tScale[i], tSy[i] * e);
   }
 
   function sync(w) {
@@ -271,7 +307,7 @@ export function createCityLayer(scene) {
         continue;
       }
 
-      let d, rot = v & 3, sy = 1, built = true;
+      let d, rot = v & 3, sy = 1, built = true, loose = null;
       const zone = isZone(k);
       const facility = CIVIC.has(k) || k === KIND.PUMP;
       let power = powered[i], access = roadAccess[i];
@@ -279,7 +315,12 @@ export function createCityLayer(scene) {
       else if (zone) {
         d = zoneBase[k] + (lv - 1) * 3 + (v >> 2) % 3;
         sy = 0.9 + ((v * 37) & 15) / 15 * (lv === 1 ? 0.15 : 0.28); // ragged skyline
-        rot = facing(w, i, 1);
+        if (lv === 1 && k !== KIND.IND || lv === 2 && k === KIND.RES) {
+          loose = looseSite(w, i);
+          wx += loose.dx;
+          wz += loose.dz;
+          sy *= loose.scale;
+        } else rot = facing(w, i, 1);
       } else if (k === KIND.PARK) d = parkDef[v % 3];
       else if (k === KIND.COAL) d = coalDef;
       else if (k === KIND.WIND) { d = windDef; rotorList[rotorN++] = i; rotor.slot(); }
@@ -298,9 +339,9 @@ export function createCityLayer(scene) {
       }
 
       const D = defs[d], bt = D.batch, s = bt.slot();
-      tDef[i] = d; tSlot[i] = s; tSy[i] = sy;
-      tCos[i] = k === KIND.WIND ? Math.cos(WIND_DIR) : QCOS[rot];
-      tSin[i] = k === KIND.WIND ? Math.sin(WIND_DIR) : QSIN[rot];
+      tDef[i] = d; tSlot[i] = s; tSy[i] = sy; tScale[i] = loose ? loose.scale : 1;
+      tCos[i] = loose ? loose.cos : k === KIND.WIND ? Math.cos(WIND_DIR) : QCOS[rot];
+      tSin[i] = loose ? loose.sin : k === KIND.WIND ? Math.sin(WIND_DIR) : QSIN[rot];
       if (fresh || !built) popT[i] = 1;
       else if (changed) popT[i] = 0;
       place(i, popT[i], wx, wz);

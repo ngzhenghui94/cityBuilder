@@ -1,7 +1,7 @@
 // Left-button building input. The camera owns right/middle buttons, the wheel and movement keys,
 // so nothing here calls preventDefault.
-import { ECON, KIND, SERVICE, SIZE, idx, isZone, reachOf, sizeOf, footprint, anchorOf } from '../sim/constants.js';
-import { step } from '../sim/transport.js';
+import { ECON, KIND, TERRAIN, SERVICE, SIZE, idx, isZone, reachOf, sizeOf, footprint, anchorOf } from '../sim/constants.js';
+import { step, DX, DY } from '../sim/transport.js';
 
 /** L-shaped path from (x0,y0) to (x1,y1): the longer axis is walked first. No duplicate tiles. */
 export function lineTiles(x0, y0, x1, y1) {
@@ -19,6 +19,54 @@ export function lineTiles(x0, y0, x1, y1) {
   return tiles;
 }
 
+/**
+ * A gently wandering street from (x0,y0) to (x1,y1): the cheapest way along a wave between the two. Every tile
+ * costs something, so the way never touches itself and each turn draws as a clean curve.
+ */
+export function windingTiles(world, x0, y0, x1, y1) {
+  const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy) || 1;
+  const halves = Math.max(1, Math.round(len / 7)); // half waves: the street swings to the other side every 7 tiles or so
+  const swing = Math.min(2, len / 6) * ((x0 + y0) & 1 ? 1 : -1); // set by the start, so it does not flip mid-drag
+  const isRoad = (x, y) => x >= 0 && y >= 0 && x < SIZE && y < SIZE && world.kind[idx(x, y)] === KIND.ROAD;
+  const price = (x, y) => {
+    const along = ((x - x0) * dx + (y - y0) * dy) / len, t = Math.max(0, Math.min(1, along / len));
+    const side = ((y - y0) * dx - (x - x0) * dy) / len - swing * Math.sin(Math.PI * halves * t);
+    const off = Math.hypot(side, along - t * len);
+    if (off > 4) return Infinity;
+    const i = idx(x, y), kind = world.kind[i];
+    let cost = 1 + 3 * off * off;
+    if (kind === KIND.ROAD) return cost;
+    if (kind === KIND.RAIL) cost += 10;
+    else if (kind !== KIND.NONE) cost += 60;
+    else if (world.terrain[i] === TERRAIN.WATER) cost += 10;
+    // running beside another street would merge the two into a slab of asphalt
+    for (let d = 0; d < 4; d++) {
+      const e = (d + 1) & 3;
+      if (!isRoad(x + DX[d], y + DY[d])) continue;
+      cost += 20;
+      if (isRoad(x + DX[e], y + DY[e]) && isRoad(x + DX[d] + DX[e], y + DY[d] + DY[e])) cost += 100;
+    }
+    return cost;
+  };
+  const start = idx(x0, y0), queue = [start], best = new Map([[start, 0]]), from = new Map(), prices = new Map();
+  for (const i of queue) {
+    const x = i % SIZE, y = (i / SIZE) | 0;
+    for (let d = 0; d < 4; d++) {
+      const nx = x + DX[d], ny = y + DY[d], j = idx(nx, ny);
+      if (nx < 0 || ny < 0 || nx >= SIZE || ny >= SIZE) continue;
+      if (!prices.has(j)) prices.set(j, price(nx, ny));
+      const cost = best.get(i) + prices.get(j);
+      if (cost >= (best.get(j) ?? Infinity)) continue;
+      best.set(j, cost);
+      from.set(j, i);
+      queue.push(j);
+    }
+  }
+  const tiles = [];
+  for (let i = idx(x1, y1); i !== undefined; i = from.get(i)) tiles.push({ x: i % SIZE, y: (i / SIZE) | 0 });
+  return tiles.reverse();
+}
+
 /** Every tile of the rectangle with the two given corners (any order). */
 export function rectTiles(x0, y0, x1, y1) {
   const tiles = [];
@@ -29,9 +77,10 @@ export function rectTiles(x0, y0, x1, y1) {
 }
 
 /** Tiles painted by dragging from tile a to tile b with a tool whose drag mode is `mode`. */
-export function dragTiles(mode, a, b) {
+export function dragTiles(mode, a, b, world) {
   if (mode === 'line') return lineTiles(a.x, a.y, b.x, b.y);
   if (mode === 'rect') return rectTiles(a.x, a.y, b.x, b.y);
+  if (mode === 'winding') return windingTiles(world, a.x, a.y, b.x, b.y);
   return [{ x: b.x, y: b.y }];
 }
 
@@ -160,7 +209,7 @@ export function attachInput(canvas, deps) {
       renderer.setPreview([at], r.ok);
       return onHover(r.text);
     }
-    const { targets, outline } = previewTiles(world, tool, drag ? dragTiles(tool.drag, drag.start, at) : [at]);
+    const { targets, outline } = previewTiles(world, tool, drag ? dragTiles(tool.drag, drag.start, at, world) : [at]);
     let count = 0, cost = 0, reason, missingRoad = false, rezoning = false;
     for (const [k, t] of targets.entries()) {
       const r = canPlace(world, tool, t.x, t.y, dragAxis(targets, k));

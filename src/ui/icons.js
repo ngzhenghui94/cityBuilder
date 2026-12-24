@@ -8,6 +8,7 @@ const star = '<path d="m12 2 3 7 7 .5-5.5 5 2 7-6.5-4-6.5 4 2-7L2 9.5 9 9z"/>';
 const art = {
   __proto__: null,
   road: '<path fill="#687687" d="M8 3h8l6 18H2z"/><path stroke="#ffefa5" d="M12 6v3m0 5v4"/>',
+  winding: '<path stroke="#687687" stroke-width="7" d="M7 21c0-9 10-6 10-18"/><path stroke="#ffefa5" stroke-dasharray="3 3" d="M7 21c0-9 10-6 10-18"/>',
   avenue: '<path fill="#687687" d="M6 3h12l5 18H1z"/><path stroke="#fff5d6" d="M9 6 6 18M15 6l3 12"/><path stroke="#ffbd49" d="M12 4v16"/>',
   rail: '<path stroke="#996638" stroke-width="3" d="M6 5h12M5 10h14M3 16h18M2 21h20"/><path stroke-width="2.4" d="M9 2 5 22M15 2l4 20"/>',
   station: '<path fill="#e4aa53" d="M4 9h16v12H4z"/><path fill="#cd6441" d="M2 9 12 2l10 7z"/><path fill="#59748a" d="M8 21v-8h8v8"/><circle fill="#fff8d9" cx="12" cy="8" r="3"/>',

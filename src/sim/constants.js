@@ -68,13 +68,14 @@ export const reachOf = (world, kind) => Math.round((SERVICE[kind].reach * world.
 export const CIVIC = new Set([...Object.keys(SERVICE).map(Number), KIND.UNIVERSITY, KIND.STADIUM, KIND.SEAPORT, KIND.AIRPORT]);
 export const SERVICE_COLORS = ['#cb6752', '#367ebd', '#278865', '#9162bc']; // neither, school, clinic, both
 
-// drag: how a left-drag paints. 'line' = L-shaped path, 'rect' = filled rectangle, 'single' = one tile,
+// drag: how a left-drag paints. 'line' = L-shaped path, 'winding' = wandering path, 'rect' = filled rectangle, 'single' = one tile,
 // 'route' = click stops one after another (transit lines; built through transport.js, not applyTool).
 // group: toolbar section. Keys are matched case-insensitively; tools without one are picked from the toolbar.
 // density: zone tools only. rank: how many MILESTONES the city must have reached. once: only one may stand.
 // shore: must touch water. plant: grows trees on bare grass instead of building.
 export const TOOLS = [
   { id: 'road', label: 'Road', kind: KIND.ROAD, cost: 15, key: '1', drag: 'line', group: 'Transport', tip: 'Two-lane street. Connects zones. Bridges over water cost 5x.' },
+  { id: 'winding', label: 'Winding road', kind: KIND.ROAD, cost: 15, key: 'J', drag: 'winding', group: 'Transport', tip: 'Drag to draw a street that curves its way there. Same road, fewer square blocks.' },
   { id: 'avenue', label: 'Avenue', kind: KIND.ROAD, grade: ROADF.AVENUE, cost: 45, key: '2', drag: 'line', group: 'Transport', tip: 'Four lanes: carries three times the traffic of a road. Drag over roads to upgrade them.' },
   { id: 'rail', label: 'Rail', kind: KIND.RAIL, cost: 35, key: '3', drag: 'line', group: 'Transport', tip: 'Double train track. Crosses roads between junctions with a level crossing.' },
   { id: 'station', label: 'Station', kind: KIND.STATION, cost: 1500, key: '4', drag: 'single', group: 'Transport', tip: 'Train station on a straight track. People within 5 tiles take the train.' },

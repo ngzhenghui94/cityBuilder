@@ -25,6 +25,7 @@ Take over a small town or start on empty land. Zone it, power it, keep it safe a
 | Key | Action |
 | --- | --- |
 | `1` `2` `3` `4` | Road, avenue, rail, station |
+| `J` | Winding road |
 | `5` `6` | Bus line, train line (`Enter` opens the line, `Backspace` undoes a stop) |
 | `7` `8` `9` | Dense homes, shops, industry |
 | `0` `C` `N` | Wind turbine, coal plant, water pump |

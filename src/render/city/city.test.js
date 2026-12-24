@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { SIZE, N, KIND, DENSITY, TERRAIN, idx, sizeOf, footprint } from '../../sim/constants.js';
-import { buildingSite } from '../city.js';
+import { buildingSite, looseSite } from '../city.js';
 import { WHEEL_HUB } from './civic.js';
 import { createPlane, RUNWAY } from './plane.js';
 import { createModels } from './models.js';
@@ -52,6 +52,27 @@ test('one airport instance at the footprint centre uses services and roads at op
   assert.deepEqual(tiles.map((i) => buildingSite(w, i)).filter(Boolean), [
     { x: 12 - SIZE / 2, z: 19 - SIZE / 2, rot: 3, power: true, access: true },
   ]);
+});
+
+test('small houses stand loosely on their lots and turn towards a bending street', () => {
+  const w = { kind: new Uint8Array(N), variant: new Uint8Array(N), terrain: new Uint8Array(N) };
+  const road = (x, y) => (w.kind[idx(x, y)] = KIND.ROAD);
+  const off = (x, y, ax, az) => { // angle between where the house faces and (ax, az)
+    const { cos, sin } = looseSite(w, idx(x, y));
+    return Math.acos((sin * ax + cos * az) / Math.hypot(ax, az));
+  };
+  for (let x = 4; x <= 10; x++) road(x, 10); // west-east, then south at (10, 10)
+  for (let y = 11; y <= 16; y++) road(10, y);
+  assert.ok(off(6, 9, 0, 1) < 0.13, 'straight street: square on');
+  assert.ok(off(9, 11, 1, -1) < 0.13, 'inside the bend: diagonal');
+  assert.ok(off(10, 9, -1, 3) < 0.13, 'outside the bend: towards its middle');
+  road(11, 10); // a junction is drawn square, so nobody turns
+  assert.ok(off(9, 11, 1, -1) > 0.6);
+  for (const i of [0, SIZE - 1, N - SIZE, N - 1, idx(6, 9), idx(9, 11)]) for (let v = 0; v < 256; v++) {
+    w.variant[i] = v;
+    const { cos, sin, scale, dx, dz } = looseSite(w, i);
+    assert.ok(0.47 * scale * (Math.abs(cos) + Math.abs(sin)) + Math.max(Math.abs(dx), Math.abs(dz)) < 0.6, 'stays on its lot and pavement');
+  }
 });
 
 test('waterfront buildings turn the pipe and quay to water rather than the street', () => {

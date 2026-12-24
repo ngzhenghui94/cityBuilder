@@ -21,7 +21,7 @@ const ZONES = [
   ['i', 'Industry'],
 ];
 const TOAST_ICON = { milestone: '', warning: '!', info: 'i' };
-const DRAG_HELP = { line: 'drag to draw a line', rect: 'drag to fill an area', single: 'click to place', route: 'click stops, Enter to open' };
+const DRAG_HELP = { line: 'drag to draw a line', winding: 'drag to draw a curving street', rect: 'drag to fill an area', single: 'click to place', route: 'click stops, Enter to open' };
 
 const nf = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
