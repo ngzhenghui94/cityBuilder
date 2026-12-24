@@ -2,10 +2,10 @@
 // Derived data (power, road access, pollution, land value, stats, demand) is rebuilt on load.
 
 import {
-  SIZE, N, TERRAIN, KIND, KIND_COUNT, isZone, sizeOf, anchorOf, MAX_LEVEL, MAX_ROAD_LEVEL, ROADF, DENSITY,
+  SIZE, OLD_SIZE, N, idx, TERRAIN, KIND, KIND_COUNT, isZone, sizeOf, anchorOf, MAX_LEVEL, MAX_ROAD_LEVEL, ROADF, DENSITY,
   ECON, DEPARTMENTS, FUNDING, LOAN, HISTORY, DISASTER, MILESTONES, ZOMBIE, MODES, TRANSIT,
 } from './constants.js';
-import { createWorld, recompute } from './world.js';
+import { createWorld, oldOrigin, recompute } from './world.js';
 import { refreshTransport } from './sim.js';
 import { canStop } from './transport.js';
 import { WISHES } from './wishes.js';
@@ -58,6 +58,30 @@ export function isOlderSave(text) {
   }
 }
 
+/** Was this city saved before the map grew? */
+export function isSmallSave(text) {
+  try {
+    return JSON.parse(text)?.size === OLD_SIZE;
+  } catch {
+    return false;
+  }
+}
+
+// Moves every tile reference of a save from the old map to its place on this one. Anything that was not on the old
+// map becomes NaN, which the checks below refuse like any other damage.
+function widen(data, tile, [ox, oy]) {
+  const onOld = int(OLD_SIZE - 1), x = (v) => (onOld(v) ? v + ox : NaN), y = (v) => (onOld(v) ? v + oy : NaN);
+  const each = (list, move) => (Array.isArray(list) ? list.map((v) => (v && typeof v === 'object' ? { ...v, ...move(v) } : v)) : list);
+  const { lines, zombies, fires, storm } = data;
+  return {
+    ...data,
+    lines: each(lines, (l) => ({ stops: Array.isArray(l.stops) ? l.stops.map(tile) : l.stops })),
+    zombies: each(zombies, (z) => ({ x: x(z.x), y: y(z.y) })),
+    fires: each(fires, (f) => ({ i: tile(f.i) })),
+    storm: storm && { ...storm, x: x(storm.x), y: y(storm.y), tx: x(storm.tx), ty: y(storm.ty) },
+  };
+}
+
 /** Reads untrusted text (localStorage): every field is validated, anything off throws. */
 export function deserialize(text) {
   let data;
@@ -68,8 +92,12 @@ export function deserialize(text) {
   }
   if (!data || typeof data !== 'object') throw bad('not a save');
   const legacy = older(data.v);
-  if ((!legacy && data.v !== VERSION) || data.size !== SIZE) throw new Error('Save file is from an incompatible version');
+  const small = data.size === OLD_SIZE;
+  if ((!legacy && data.v !== VERSION) || (!small && data.size !== SIZE)) throw new Error('Save file is from an incompatible version');
   for (const key in SCALARS) if (!SCALARS[key](data[key])) throw bad(key);
+  const origin = small ? oldOrigin(data.seed) : undefined;
+  const tile = (i) => (!small ? i : int(OLD_SIZE ** 2 - 1)(i) ? idx((i % OLD_SIZE) + origin[0], Math.floor(i / OLD_SIZE) + origin[1]) : NaN);
+  if (small) data = widen(data, tile, origin);
   const alerts = data.alerts;
   if (!alerts || !big(alerts.power) || !big(alerts.money)) throw bad('alerts');
   // Saves from before the zombie scenario have neither field: no outbreak.
@@ -78,7 +106,7 @@ export function deserialize(text) {
   if (!Array.isArray(zombies) || zombies.length > ZOMBIE.max || zombies.some((z) => !z || !big(z.id) || !onMap(z.x) || !onMap(z.y)))
     throw bad('zombies');
 
-  const world = createWorld(data.seed);
+  const world = createWorld(data.seed, origin);
   for (const key in SCALARS) world[key] = data[key];
   if (legacy) {
     if (!tax(data.taxRate)) throw bad('taxRate');
@@ -102,11 +130,11 @@ export function deserialize(text) {
     } catch {
       throw bad(key);
     }
-    if (raw.length !== N) throw bad(`${key} length`);
-    for (let i = 0; i < N; i++) {
+    if (raw.length !== data.size ** 2) throw bad(`${key} length`);
+    for (let i = 0; i < raw.length; i++) {
       const value = raw.charCodeAt(i);
       if (value > ARRAYS[key]) throw bad(`${key} value`);
-      world[key][i] = value;
+      world[key][tile(i)] = value;
     }
   }
   for (let i = 0; i < N; i++)

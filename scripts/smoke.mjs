@@ -53,10 +53,11 @@ function pageState() {
   return { day: w.day, population: w.population, money: w.money, seed: w.seed, tiles, council: w.council, name, taxes, funding, loans, history, fires, storm, disasters, lines: JSON.stringify(w.lines.map((l) => [l.id, l.mode, l.stops, l.vehicles])) };
 }
 
+// The test town is laid out round (32, 32), which stands for the centre of a map of any size.
 // Screen position of the centre of tile (x, y), for clicking it with the mouse.
 function pageTileScreen([x, y]) {
-  const { renderer } = window.__game, cam = renderer.camera, size = Math.sqrt(window.__game.world.kind.length);
-  const v = new cam.position.constructor(x + 0.5 - size / 2, 0, y + 0.5 - size / 2).project(cam);
+  const { renderer } = window.__game, cam = renderer.camera;
+  const v = new cam.position.constructor(x + 0.5 - 32, 0, y + 0.5 - 32).project(cam);
   return [Math.round(((v.x + 1) * innerWidth) / 2), Math.round(((1 - v.y) * innerHeight) / 2)];
 }
 
@@ -65,10 +66,10 @@ function pageBuildRail() {
   const g = window.__game, w = g.world, size = Math.sqrt(w.kind.length);
   const tool = Object.fromEntries(g.TOOLS.map((t) => [t.id, t]));
   w.money += 20000;
-  const failed = [];
-  for (let x = 27; x <= 36; x++) g.applyTool(w, tool.rail, x, 37, false) || failed.push(`rail@${x}`);
-  for (const x of [28, 35]) g.applyTool(w, tool.station, x, 37) || failed.push(`station@${x}`);
-  const r = g.addLine(w, 'train', [37 * size + 28, 37 * size + 35]);
+  const failed = [], o = size / 2 - 32, at = (x, y) => (y + o) * size + x + o;
+  for (let x = 27; x <= 36; x++) g.applyTool(w, tool.rail, x + o, 37 + o, false) || failed.push(`rail@${x}`);
+  for (const x of [28, 35]) g.applyTool(w, tool.station, x + o, 37 + o) || failed.push(`station@${x}`);
+  const r = g.addLine(w, 'train', [at(28, 37), at(35, 37)]);
   if (!r.ok) failed.push(`line: ${r.reason}`);
   else g.setVehicles(w, r.line.id, 2);
   return { failed, lines: w.lines.map((l) => [l.mode, l.ok, l.vehicles]) };
@@ -85,12 +86,13 @@ function pageBuildTown(roadsToClear) {
   const g = window.__game, w = g.world, size = Math.sqrt(w.kind.length);
   const tool = Object.fromEntries(g.TOOLS.map((t) => [t.id, t]));
   const failed = [];
-  const put = (id, x, y) => g.applyTool(w, tool[id], x, y) || failed.push(`${id}@${x},${y}`);
+  const o = size / 2 - 32;
+  const put = (id, x, y) => g.applyTool(w, tool[id], x + o, y + o) || failed.push(`${id}@${x},${y}`);
   const area = (id, x0, y0, x1, y1) => {
     for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) put(id, x, y);
   };
   g.setSpeed(0);
-  for (const [x, y] of roadsToClear) put('bulldoze', x, y); // the roads the mouse test drew
+  for (const [x, y] of roadsToClear) put('bulldoze', x - o, y - o); // the roads the mouse test drew
   w.money += 3000; // the starting funds do not cover water, police and fire as well
 
   for (let k = 27; k <= 36; k++) put('road', k, 31);
@@ -116,7 +118,7 @@ function pageBuildTown(roadsToClear) {
       let end = x;
       while (end < size && water(end, y)) end++;
       if (end - x > 5 || end >= size || w.kind[y * size + x - 1] || w.kind[y * size + end]) continue;
-      for (let k = x - 1; k <= end; k++) put('road', k, y);
+      for (let k = x - 1; k <= end; k++) put('road', k - o, y - o);
       for (let k = x; k < end; k++) if (w.kind[y * size + k] === 1) bridge++;
       break search;
     }
@@ -180,9 +182,9 @@ async function play(browser, url) {
   await page.mouse.move(790, 400, { steps: 12 });
   await page.mouse.up();
   const drawn = await page.evaluate(pageRoads);
-  const after = await page.evaluate(pageState);
+  const after = await page.evaluate(pageState), mid = (await page.evaluate(() => Math.sqrt(window.__game.world.kind.length))) / 2;
   assert.ok(drawn.length >= 3, `dragging the Road tool should add road tiles, got ${drawn.length}`);
-  assert.ok(drawn.every(([x, y]) => Math.abs(x - 32) < 14 && Math.abs(y - 32) < 14), `roads should land under the pointer, near the map centre: ${JSON.stringify(drawn)}`);
+  assert.ok(drawn.every(([x, y]) => Math.abs(x - mid) < 14 && Math.abs(y - mid) < 14), `roads should land under the pointer, near the map centre: ${JSON.stringify(drawn)}`);
   assert.ok(after.money < before.money, 'building roads costs money');
 
   // A drag the player cannot pay for in full previews red and must build nothing (not the part they can afford).

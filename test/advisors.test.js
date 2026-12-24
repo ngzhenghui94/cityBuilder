@@ -5,6 +5,8 @@ import { createWorld, applyTool, recompute, landNeed } from '../src/sim/world.js
 import { advise } from '../src/sim/advisors.js';
 import { inspect, tileInfo } from '../src/sim/inspect.js';
 
+const CORE = [0, 0]; // puts the always-open centre at (32, 32), whatever the map size
+
 const ids = ['finance', 'utilities', 'safety', 'wellbeing', 'transport', 'planning', 'environment'];
 const views = ['city', 'traffic', 'transit', 'land', 'pollution', 'services', 'power', 'water', 'crime', 'fire'];
 const urgency = { bad: 0, warn: 1, good: 2 };
@@ -28,7 +30,7 @@ function reports(w) {
 }
 
 function home(level = 1) {
-  const w = createWorld(1), i = idx(32, 32);
+  const w = createWorld(1, CORE), i = idx(32, 32);
   w.kind[i] = KIND.RES;
   w.level[i] = level;
   recompute(w);
@@ -36,7 +38,7 @@ function home(level = 1) {
 }
 
 test('advisors prioritize outages and shortages, with actions on the affected grid', () => {
-  reports(createWorld());
+  reports(createWorld(1, CORE));
   const w = home(2);
   let a = reports(w);
   assert.equal(a.utilities.view, 'power');
@@ -72,7 +74,7 @@ test('a broke, unsafe, polluted and jammed city gets specific advice in urgency 
 });
 
 test('a young town gets streets, power and jobs before water or city services', () => {
-  const w = createWorld();
+  const w = createWorld(1, CORE);
   assert.equal(advise(w).find((a) => a.tool).tool, 'road');
   applyTool(w, T.road, 32, 32);
   assert.equal(advise(w).find((a) => a.tool).tool, 'wind');
@@ -93,7 +95,7 @@ test('a young town gets streets, power and jobs before water or city services', 
 });
 
 function town() {
-  const w = createWorld();
+  const w = createWorld(1, CORE);
   applyTool(w, T.road, 32, 32);
   applyTool(w, T.coal, 31, 32);
   applyTool(w, T.watertower, 32, 33);
@@ -286,7 +288,7 @@ test('funded reach, building-specific coverage and upkeep agree with the service
 });
 
 test('every part of a landmark inspects the same building, including fire and road access', () => {
-  const w = createWorld();
+  const w = createWorld(1, CORE);
   w.terrain.fill(TERRAIN.GRASS);
   w.milestone = 3;
   assert.ok(applyTool(w, T.stadium, 32, 32));

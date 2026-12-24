@@ -1423,7 +1423,11 @@ dialog p {
     width: 100%;
     max-height: min(100%, 35dvh);
   }
-  .mini { max-width: 14rem; }
+  /* All ten views and the colour key must show without scrolling between Safari's bars. */
+  .mapPanel:has([aria-expanded='true']) { width: 100%; }
+  .mini { max-width: clamp(8rem, 24dvh, 14rem); }
+  .views { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .views button { flex-direction: column; justify-content: center; gap: 0.1rem; padding: 0.2rem 0; font-size: 0.74rem; }
   .tray { scroll-snap-type: x proximity; }
   .toolRow .tool { scroll-snap-align: start; }
   /* Leave a partial card at the edge to cue sideways scrolling. */

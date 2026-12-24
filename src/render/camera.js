@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { SIZE } from '../sim/constants.js';
 
 const HALF = SIZE / 2;
-const MIN_DIST = 7, MAX_DIST = 120;
+const MIN_DIST = 7, MAX_DIST = SIZE * 1.9;
 const MIN_PITCH = 0.32, MAX_PITCH = 1.45; // radians above the horizon
 const clamp = THREE.MathUtils.clamp;
 

@@ -1,7 +1,8 @@
 // Shared data contract. Every module imports from here. Pure data + math: no three.js, no DOM.
 // Key names and exports are frozen (other modules depend on them); numeric balance values may be tuned.
 
-export const SIZE = 64; // map is SIZE x SIZE tiles
+export const SIZE = 96; // map is SIZE x SIZE tiles
+export const OLD_SIZE = 64; // maps before the land grew: their saves still open, and their terrain is the core of today's
 export const N = SIZE * SIZE;
 export const idx = (x, y) => y * SIZE + x;
 export const inBounds = (x, y) => x >= 0 && y >= 0 && x < SIZE && y < SIZE;
@@ -194,6 +195,7 @@ export const ZOMBIE = {
   perPop: 120,
   firstWave: 4, // days from the alarm to the first wave
   waveGap: 30, // days between waves
+  walk: 24, // days a wave needs to reach the first building, however far the map's edge is
   range: 4, // watchtower reach in tiles (straight line)
   shots: 2, // zombies each watchtower drops per day
   bite: 0.3, // daily chance a zombie inside a building knocks it down a level

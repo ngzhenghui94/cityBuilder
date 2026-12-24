@@ -7,7 +7,7 @@ import { SIZE, KIND, TERRAIN } from '../../sim/constants.js';
 import { carGeometry, beamGeometry } from './traffic.js';
 import { HWY_LANES, ROAD_Y, BRIDGE_Y, DX, DZ } from './roads.js';
 
-const PER_LANE = 16, LANES = 4, BASE = PER_LANE * LANES, MAX = BASE + 32; // the rest: cars merged in from town
+const PER_LANE = SIZE / 4, LANES = 4, BASE = PER_LANE * LANES, MAX = BASE + 32; // the rest: cars merged in from town
 const TURN_OFF = 0.35; // chance a passing car takes an off-ramp when town has a car waiting to swap in
 const GAP = 0.45, FOLLOW = 1.2; // tiles: closest a car gets to the one ahead / where it starts matching its speed
 const PAINT = [0xd9523f, 0xf2c14e, 0x4f8fd0, 0xf4f1ea, 0x5fae7a, 0x3d4148, 0xe58f5a, 0x8f6fc0, 0xbfc4ca, 0x2f5d8a];

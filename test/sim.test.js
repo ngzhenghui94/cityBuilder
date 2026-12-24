@@ -7,9 +7,11 @@ import { tileInfo } from '../src/sim/inspect.js';
 import { tick, dateOf } from '../src/sim/sim.js';
 import { serialize, deserialize } from '../src/sim/save.js';
 
+const CORE = [0, 0]; // puts the always-open centre at (32, 32), whatever the map size
+
 // A rich world of plain grass, for tests that need exact geometry.
 function meadow() {
-  const w = createWorld(1);
+  const w = createWorld(1, CORE);
   w.terrain.fill(TERRAIN.GRASS);
   w.money = 1e6;
   recompute(w);
@@ -52,7 +54,7 @@ test('terrain: mostly buildable, open centre, water and forest, varies with the 
     for (const t of w.terrain) count[t]++;
     assert.ok(count[TERRAIN.GRASS] / N >= 0.65, `seed ${seed}: only ${count[TERRAIN.GRASS]} grass tiles`);
     assert.ok(count[TERRAIN.WATER] > 50 && count[TERRAIN.FOREST] > 50, `seed ${seed}: needs water and forest`);
-    for (let y = 27; y <= 36; y++) for (let x = 27; x <= 36; x++) assert.equal(w.terrain[idx(x, y)], TERRAIN.GRASS);
+    for (let y = SIZE / 2 - 5; y < SIZE / 2 + 5; y++) for (let x = SIZE / 2 - 5; x < SIZE / 2 + 5; x++) assert.equal(w.terrain[idx(x, y)], TERRAIN.GRASS);
     assert.equal(w.money, ECON.startMoney);
     assert.ok(w.demand.r > 0 && w.demand.i > 0, 'a new city can start growing');
     maps.push(w.terrain.join(''));
@@ -62,7 +64,7 @@ test('terrain: mostly buildable, open centre, water and forest, varies with the 
 });
 
 test('placement rules', () => {
-  const w = createWorld(1);
+  const w = createWorld(1, CORE);
   const [wx, wy] = findTerrain(w, TERRAIN.WATER);
   const [fx, fy] = findTerrain(w, TERRAIN.FOREST);
 
@@ -220,7 +222,7 @@ test('pollution falls off with distance; parks, water and forest raise land valu
   applyTool(w, T.park, 50, 51);
   assert.ok(w.landValue[idx(50, 50)] > plain, 'parks raise it');
 
-  const wild = createWorld(1);
+  const wild = createWorld(1, CORE);
   const near = (terrain) => {
     const [x, y] = findTerrain(wild, terrain);
     return wild.landValue[idx(x, y)];
@@ -230,7 +232,7 @@ test('pollution falls off with distance; parks, water and forest raise land valu
 });
 
 test('tax is clamped and trades demand and happiness for income', () => {
-  const w = createWorld(1);
+  const w = createWorld(1, CORE);
   setTax(w, 99);
   assert.deepEqual(w.taxes, { r: ECON.maxTax, c: ECON.maxTax, i: ECON.maxTax });
   const high = { ...w.demand, happy: w.happiness };
@@ -248,7 +250,7 @@ test('dateOf is 1-based', () => {
 });
 
 test('a road network with no residents loses money', () => {
-  const w = createWorld(1);
+  const w = createWorld(1, CORE);
   fill(w, T.road, 24, 24, 40, 24);
   fill(w, T.road, 24, 25, 24, 40);
   const start = w.money;
@@ -258,7 +260,7 @@ test('a road network with no residents loses money', () => {
 });
 
 test('warnings are throttled and money can run dry', () => {
-  const w = createWorld(1);
+  const w = createWorld(1, CORE);
   fill(w, T.road, 24, 32, 40, 32);
   fill(w, T.res, 24, 31, 40, 31);
   const events = [];
@@ -276,7 +278,7 @@ test('warnings are throttled and money can run dry', () => {
 });
 
 test('save round-trips exactly and the loaded world continues identically', () => {
-  const w = createWorld(7);
+  const w = createWorld(7, CORE);
   buildTown(w);
   setTax(w, 11);
   for (let d = 0; d < 150; d++) playDay(w);
@@ -294,7 +296,7 @@ test('save round-trips exactly and the loaded world continues identically', () =
 });
 
 test('determinism: same seed and actions give identical worlds after 200 ticks', () => {
-  const a = createWorld(3), b = createWorld(3), other = createWorld(4);
+  const a = createWorld(3, CORE), b = createWorld(3, CORE), other = createWorld(4, CORE);
   for (const w of [a, b, other]) buildTown(w);
   for (let d = 0; d < 200; d++) for (const w of [a, b, other]) playDay(w);
   assert.deepEqual(a, b);
@@ -303,7 +305,7 @@ test('determinism: same seed and actions give identical worlds after 200 ticks',
 });
 
 test('deserialize rejects corrupt or hostile saves', () => {
-  const w = createWorld(2);
+  const w = createWorld(2, CORE);
   buildTown(w);
   const good = JSON.parse(serialize(w));
   const b64 = (bytes) => btoa(String.fromCharCode(...bytes));
@@ -338,7 +340,7 @@ test('deserialize rejects corrupt or hostile saves', () => {
 });
 
 test('a reasonable player grows a healthy small town over 600 days', () => {
-  const w = createWorld(1);
+  const w = createWorld(1, CORE);
   buildTown(w);
   assert.ok(w.money > 0, 'the opening is affordable');
   const events = [];
@@ -372,7 +374,7 @@ test('a reasonable player grows a healthy small town over 600 days', () => {
 
 test('a coal-first opening dips into debt but is not locked there', () => {
   // The opening a first-time player builds: roads, zones, then one coal plant and a turbine with most of the money.
-  const w = createWorld(1);
+  const w = createWorld(1, CORE);
   fill(w, T.road, 24, 32, 40, 32);
   fill(w, T.road, 32, 26, 32, 38);
   fill(w, T.road, 28, 26, 28, 38);
@@ -396,7 +398,7 @@ test('a coal-first opening dips into debt but is not locked there', () => {
 
 // A grown town with an outbreak under way. `towers` rings it with watchtowers first.
 function besieged(towers) {
-  const w = createWorld(1);
+  const w = createWorld(1, CORE);
   buildTown(w);
   for (let d = 0; d < 150; d++) playDay(w);
   w.money = 1e6;

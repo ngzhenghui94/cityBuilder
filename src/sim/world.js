@@ -2,7 +2,7 @@
 // Pure logic: no three.js, no DOM. Only the primary data needs saving.
 
 import {
-  SIZE, N, idx, inBounds, TERRAIN, KIND, KIND_COUNT, isZone, MAX_LEVEL, DENSITY, footprint, anchorOf, sizeOf,
+  SIZE, OLD_SIZE, N, idx, inBounds, TERRAIN, KIND, KIND_COUNT, isZone, MAX_LEVEL, DENSITY, footprint, anchorOf, sizeOf,
   ECON, TOOLS, TOOL_BY_ID, ROADF, WORK_RATIO, SERVICE, reachOf, FUNDING, DEPARTMENTS, MILESTONES, NEEDS, DISASTER,
 } from './constants.js';
 import { step, railOpen, dropStops, emptyTransport, load } from './transport.js';
@@ -85,19 +85,34 @@ function quantile(values, fraction) {
 
 const OPEN_RADIUS = 7.5; // the centre is always plain grass so every game can start there
 
-function generateTerrain(terrain, seed) {
-  const mid = SIZE / 2 - 0.5;
-  const fromCentre = (x, y) => Math.hypot(x - mid, y - mid);
+const CENTRE = [(SIZE - OLD_SIZE) / 2, (SIZE - OLD_SIZE) / 2];
+const highwayAt = (seed) => (hash(4, 0, seed) < 0.5 ? HIGHWAY_INSET : SIZE - 1 - HIGHWAY_INSET);
+const riverVertical = (seed) => hash(1, 0, seed) < 0.5;
+
+/** Where a city from the old map goes on this one, so that its highway still runs along the edge. */
+export function oldOrigin(seed) {
+  const across = highwayAt(seed) === HIGHWAY_INSET ? 0 : SIZE - OLD_SIZE;
+  return riverVertical(seed) ? [CENTRE[0], across] : [across, CENTRE[1]];
+}
+
+// Everything is measured from the core at [ox, oy], the size of the old map. A seed gives the core the same land it
+// always had, and the river, lakes and woods simply run on beyond it.
+function generateTerrain(terrain, seed, [ox, oy]) {
+  const mid = OLD_SIZE / 2 - 0.5;
+  const fromCentre = (x, y) => Math.hypot(x - ox - mid, y - oy - mid);
+  const inCore = (x, y) => x >= ox && y >= oy && x < ox + OLD_SIZE && y < oy + OLD_SIZE;
 
   // Lakes: the lowest 7% of a height field that is pushed up around the centre.
-  const height = new Float64Array(N);
+  const height = new Float64Array(N), coreHeights = [];
   for (let y = 0; y < SIZE; y++)
-    for (let x = 0; x < SIZE; x++)
-      height[idx(x, y)] = fbm(x / 14, y / 14, seed) + 0.4 * Math.max(0, 1 - fromCentre(x, y) / 16);
-  const lakeLevel = quantile(height, 0.07);
+    for (let x = 0; x < SIZE; x++) {
+      const h = (height[idx(x, y)] = fbm((x - ox) / 14, (y - oy) / 14, seed) + 0.4 * Math.max(0, 1 - fromCentre(x, y) / 16));
+      if (inCore(x, y)) coreHeights.push(h);
+    }
+  const lakeLevel = quantile(coreHeights, 0.07);
 
   // River: one meandering band crossing the map, 15..23 tiles to one side of the centre.
-  const vertical = hash(1, 0, seed) < 0.5;
+  const vertical = riverVertical(seed);
   const side = hash(2, 0, seed) < 0.5 ? -1 : 1;
   const base = mid + side * (15 + 8 * hash(3, 0, seed));
   const riverAt = (t) => base + 10 * (noise(t / 10, 0.5, seed + 7) - 0.5);
@@ -108,10 +123,13 @@ function generateTerrain(terrain, seed) {
     for (let x = 0; x < SIZE; x++) {
       const i = idx(x, y);
       if (fromCentre(x, y) < OPEN_RADIUS) continue;
-      const across = vertical ? x : y, along = vertical ? y : x;
+      const across = vertical ? x - ox : y - oy, along = vertical ? y - oy : x - ox;
       const halfWidth = 1.1 + 0.5 * noise(along / 6, 3.5, seed + 9);
       if (height[i] < lakeLevel || Math.abs(across - riverAt(along)) <= halfWidth) terrain[i] = WATER;
-      else forestSamples.push((forest[i] = fbm(x / 8 + 40, y / 8 + 40, seed + 99)));
+      else {
+        forest[i] = fbm((x - ox) / 8 + 40, (y - oy) / 8 + 40, seed + 99);
+        if (inCore(x, y)) forestSamples.push(forest[i]);
+      }
     }
   }
   // Forest: the densest 20% of the remaining land outside the centre.
@@ -126,16 +144,15 @@ function generateTerrain(terrain, seed) {
 // The state highway: a straight line near one edge, crossing the river (on bridges) instead of running along it.
 function placeHighway(world) {
   const { seed, terrain, kind } = world;
-  const riverVertical = hash(1, 0, seed) < 0.5; // same draw as generateTerrain
-  const at = hash(4, 0, seed) < 0.5 ? HIGHWAY_INSET : SIZE - 1 - HIGHWAY_INSET;
+  const at = highwayAt(seed), alongX = riverVertical(seed);
   for (let k = 0; k < SIZE; k++) {
-    const i = riverVertical ? idx(k, at) : idx(at, k);
+    const i = alongX ? idx(k, at) : idx(at, k);
     kind[i] = HIGHWAY;
     if (terrain[i] === FOREST) terrain[i] = GRASS;
   }
 }
 
-export function createWorld(seed = 1) {
+export function createWorld(seed = 1, origin = CENTRE) {
   seed = seed >>> 0;
   const world = {
     seed,
@@ -204,7 +221,7 @@ export function createWorld(seed = 1) {
     transport: emptyTransport(),
     transportRev: -1, // world.rev the transport figures were worked out for
   };
-  generateTerrain(world.terrain, seed);
+  generateTerrain(world.terrain, seed, origin);
   placeHighway(world);
   for (let i = 0; i < N; i++) world.variant[i] = rand(world) * 256;
   recompute(world);

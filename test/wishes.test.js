@@ -7,8 +7,10 @@ import { tick } from '../src/sim/sim.js';
 import { updateWishes } from '../src/sim/wishes.js';
 import { deserialize, serialize } from '../src/sim/save.js';
 
+const CORE = [0, 0]; // puts the always-open centre at (32, 32), whatever the map size
+
 test('old towns earn only new improvements, never repeat a payout after demolition or reload', () => {
-  const w = createWorld(1);
+  const w = createWorld(1, CORE);
   applyTool(w, T.road, 32, 32);
   applyTool(w, T.wind, 32, 31);
   const town = deserialize(serialize(w));
@@ -33,7 +35,7 @@ test('old towns earn only new improvements, never repeat a payout after demoliti
 });
 
 test('out-of-order wishes survive a partial save and a growing neighbourhood finishes the festival', () => {
-  let w = createWorld(8);
+  let w = createWorld(8, CORE);
   updateWishes(w);
   for (let x = 27; x <= 36; x++) {
     applyTool(w, T.road, x, 32);

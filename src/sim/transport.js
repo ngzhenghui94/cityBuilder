@@ -291,13 +291,21 @@ function roadGraph(w) {
   return c;
 }
 
+const POOL_ABOVE = 900; // street tiles with commuters; about 12,000 residents
+
 // Every origin road tile in turn sends its commuters to the nearest open jobs (Dijkstra on minutes),
 // adding them to `vol` along the way. Returns the commuter-minutes spent, commuters placed and those with no job.
 // Once a street network has no open jobs left, its remaining commuters are stranded without a search.
 function assignCars(vol, networks) {
   let minutes = 0, placed = 0, stranded = 0;
   compOpen.fill(0, 0, networks);
-  for (let i = 0; i < N; i++) if (open[i] > 0) compOpen[comp[i]] += open[i];
+  let origins = 0;
+  for (let i = 0; i < N; i++) {
+    if (open[i] > 0) compOpen[comp[i]] += open[i];
+    if (need[i] > 0) origins++;
+  }
+  // One search per street tile takes far too long in a big city, so there neighbours set off together.
+  const reach = origins > POOL_ABOVE ? 3 : 0;
   for (let o = 0; o < N; o++) {
     let left = need[o];
     if (left <= 0) continue;
@@ -306,6 +314,14 @@ function assignCars(vol, networks) {
       stranded += left;
       continue;
     }
+    for (let d = 0; d < 4 && reach; d++)
+      for (let k = 0, j = nbr[o * 4 + d], drive = weight[o]; k < reach && j >= 0; k++, drive += weight[j], j = nbr[j * 4 + d]) {
+        if (need[j] <= 0) continue;
+        left += need[j];
+        minutes += need[j] * drive;
+        vol[j] += need[j];
+        need[j] = 0;
+      }
     stampNow++;
     heapN = 0;
     dist[o] = 0;

@@ -1,5 +1,5 @@
 // Wires the simulation, the renderer and the HUD together and runs the game loop.
-import { SAVE_KEY, CITY_NAMES, TOOLS, TOOL_BY_ID, SERVICE, ZOMBIE, idx } from './sim/constants.js';
+import { SAVE_KEY, CITY_NAMES, TOOLS, TOOL_BY_ID, SERVICE, SIZE, ZOMBIE, idx, isZone } from './sim/constants.js';
 import { createWorld, canPlace, applyTool, setTax, nameCity, lineName } from './sim/world.js';
 import { tick, setPolicy, setFunding, takeLoan, repayLoan } from './sim/sim.js';
 import { inspect, tileInfo } from './sim/inspect.js';
@@ -9,7 +9,7 @@ import { updateWishes } from './sim/wishes.js';
 import { addLine, removeLine, setVehicles, checkLine, canStop } from './sim/transport.js';
 import { createCity } from './sim/starter.js';
 import { startOutbreak } from './sim/zombies.js';
-import { serialize, deserialize, isOlderSave, UPGRADE_GRANT } from './sim/save.js';
+import { serialize, deserialize, isOlderSave, isSmallSave, UPGRADE_GRANT } from './sim/save.js';
 import { createRenderer } from './render/renderer.js';
 import { createUI } from './ui/ui.js';
 import { attachInput } from './ui/input.js';
@@ -166,9 +166,17 @@ function announce(events) {
 }
 
 function upgradeNotice(text) {
-  if (!isOlderSave(text)) return false;
-  ui.toast(`Your city now has water, police and fire services. A $${UPGRADE_GRANT.toLocaleString('en-US')} grant will help you set them up.`, 'info');
-  return true;
+  const older = isOlderSave(text), small = isSmallSave(text);
+  if (older) ui.toast(`Your city now has water, police and fire services. A $${UPGRADE_GRANT.toLocaleString('en-US')} grant will help you set them up.`, 'info');
+  if (small) ui.toast('The map is bigger now. There is new land around your city.', 'info');
+  return older || small;
+}
+
+// The middle of what is built, or of the map. A city from the old map lies off centre.
+function lookAtCity() {
+  let x = 0, y = 0, n = 0;
+  for (let i = 0; i < world.kind.length; i++) if (isZone(world.kind[i])) (x += i % SIZE), (y += Math.floor(i / SIZE)), n++;
+  renderer.rig.setView({ target: n ? [x / n + 0.5 - SIZE / 2, y / n + 0.5 - SIZE / 2] : [0, 0] });
 }
 
 function show(next) {
@@ -181,6 +189,7 @@ function show(next) {
   draft.stops = [];
   refreshWishes(true);
   renderer.setWorld(world);
+  lookAtCity();
   showDraft();
 }
 

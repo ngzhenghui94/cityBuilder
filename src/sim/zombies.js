@@ -59,8 +59,13 @@ function spawnWave(world, events, sources) {
   }
   let n = 0;
   for (let tries = 0; n < want && tries < want * 40; tries++) {
-    const i = at(side, Math.floor(rand(world) * SIZE));
+    let i = at(side, Math.floor(rand(world) * SIZE));
     if (!ok(i)) continue;
+    // Sources sit at distance zero, so there is always a neighbour one step closer.
+    while (dist[i] > ZOMBIE.walk) for (let d = 0; d < 4; d++) {
+      const j = next(i, d);
+      if (j >= 0 && dist[j] === dist[i] - 1) { i = j; break; }
+    }
     world.zombies.push({ id: h.id++, x: i % SIZE, y: (i / SIZE) | 0 });
     n++;
   }

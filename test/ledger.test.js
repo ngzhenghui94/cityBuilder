@@ -10,12 +10,14 @@ import { deserialize, serialize, isOlderSave, UPGRADE_GRANT } from '../src/sim/s
 import { createCity } from '../src/sim/starter.js';
 import { beside } from '../src/sim/wishes.js';
 
+const CORE = [0, 0]; // puts the always-open centre at (32, 32), whatever the map size
+
 const cents = (n) => Math.round(n * 100) / 100;
 const encode = (bytes) => btoa(String.fromCharCode(...bytes));
 
 // Full light zones hold steady at 20 residents and 11 jobs, all filled.
 function district() {
-  const w = createWorld(7);
+  const w = createWorld(7, CORE);
   for (let x = 27; x <= 36; x++) {
     assert.ok(applyTool(w, T.road, x, 32));
     if (x === 32 || x === 33) continue;
@@ -75,7 +77,7 @@ test('funding rounds, clamps and changes reach and road capacity while paused', 
 });
 
 test('a loan pays out once and charges through its last day, not the day after', () => {
-  const w = createWorld(1), cash = w.money;
+  const w = createWorld(1, CORE), cash = w.money;
   w.disasters.random = false;
   assert.ok(takeLoan(w).ok);
   assert.equal(w.money, cash + LOAN.amount);
@@ -91,7 +93,7 @@ test('a loan pays out once and charges through its last day, not the day after',
 });
 
 test('borrowing has a limit and early payoff clears only the oldest remaining principal', () => {
-  const w = createWorld(1);
+  const w = createWorld(1, CORE);
   assert.equal(repayLoan(w).ok, false);
   assert.ok(takeLoan(w).ok);
   tick(w);
@@ -133,7 +135,7 @@ test('monthly history records the closing balance and last payment, dropping the
 });
 
 test('v1 and v2 towns inherit their tax, a quiet year and one upgrade grant', () => {
-  const w = createWorld(9);
+  const w = createWorld(9, CORE);
   w.day = 820;
   const old = JSON.parse(serialize(w));
   for (const key of ['density', 'name', 'taxes', 'funding', 'loans', 'history', 'fires', 'storm', 'disasters']) delete old[key];

@@ -1,5 +1,5 @@
 // Map views and transit maps.
-// A view tints whole tiles: a 64 x 64 texture, sampled by world position in the city and land shaders, so roads,
+// A view tints whole tiles: a texture with one pixel per tile, sampled by world position in the city and land shaders, so roads,
 // buildings, ground and vehicles all take their tile's colour. Lines are drawn as floating ribbons in their
 // colour with a pin at every stop, and the route being drawn with the line tool the same way, in white.
 import * as THREE from 'three';

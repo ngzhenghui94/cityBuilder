@@ -4,6 +4,8 @@ import { SIZE, idx, KIND, TOOL_BY_ID as T } from '../src/sim/constants.js';
 import { createWorld, applyTool, recompute } from '../src/sim/world.js';
 import { lineTiles, rectTiles, dragTiles, previewTiles, serviceHint } from '../src/ui/input.js';
 
+const CORE = [0, 0]; // puts the always-open centre at (32, 32), whatever the map size
+
 const keys = (tiles) => tiles.map((t) => `${t.x},${t.y}`);
 
 test('lineTiles walks the longer axis first, then turns', () => {
@@ -43,7 +45,7 @@ test('dragTiles picks the shape from the drag mode', () => {
 });
 
 test('service previews predict coverage from a neighbouring grid before placement', () => {
-  const w = createWorld();
+  const w = createWorld(1, CORE);
   w.kind[idx(30, 29)] = KIND.RES;
   w.level[idx(30, 29)] = 2;
   applyTool(w, T.wind, 30, 30);
@@ -60,7 +62,7 @@ test('service previews predict coverage from a neighbouring grid before placemen
 });
 
 test('service previews follow each department’s funded reach', () => {
-  const w = createWorld();
+  const w = createWorld(1, CORE);
   const site = { x: 30, y: 30 };
   w.kind[idx(34, 30)] = w.kind[idx(36, 30)] = KIND.RES;
   w.level[idx(34, 30)] = w.level[idx(36, 30)] = 1;
@@ -75,7 +77,7 @@ test('service previews follow each department’s funded reach', () => {
 });
 
 test('building and bulldozing outline the same whole site but charge once', () => {
-  const w = createWorld();
+  const w = createWorld(1, CORE);
   w.milestone = 4;
   w.money = 20000;
   const site = previewTiles(w, T.airport, [{ x: 30, y: 30 }]);
@@ -88,7 +90,7 @@ test('building and bulldozing outline the same whole site but charge once', () =
 });
 
 test('service previews distinguish isolated sites, row edges and full grids', () => {
-  const w = createWorld();
+  const w = createWorld(1, CORE);
   const hint = () => serviceHint(w, KIND.CLINIC, { x: 0, y: 1 });
   w.kind[idx(SIZE - 1, 0)] = KIND.WIND;
   recompute(w);
