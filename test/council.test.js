@@ -190,7 +190,7 @@ test('transit access counts residents once, even by two stops, and excludes brok
 test('older saves start neutral; corrupted council data cannot manufacture a reward or a policy', () => {
   const w = town(), old = JSON.parse(serialize(w));
   delete old.council;
-  for (const v of [1, 2]) assert.deepEqual(deserialize(JSON.stringify({ ...old, v })).council, w.council);
+  for (const v of [1, 2]) assert.deepEqual(deserialize(JSON.stringify({ ...old, v, taxRate: w.taxes.r })).council, w.council);
   acceptPledge(w, 'school');
   const save = JSON.parse(serialize(w)), c = save.council;
   const reject = (council) => assert.throws(() => deserialize(JSON.stringify({ ...save, council })), /council/);

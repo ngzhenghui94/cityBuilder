@@ -1,10 +1,12 @@
 // Everything man-made on the map: roads, bridges, lots, buildings, plants, parks, status icons, cars, smoke.
 // All repeated geometry is instanced; sync() rewrites the instance buffers in place.
 import * as THREE from 'three';
-import { SIZE, N, KIND, TERRAIN, ROADF, TRANSIT } from '../sim/constants.js';
+import { SIZE, N, KIND, TERRAIN, ROADF, TRANSIT, CIVIC, isZone, sizeOf, inBounds } from '../sim/constants.js';
 import { railLink } from '../sim/transport.js';
 import { Batch } from './city/batch.js';
 import { createModels, TINTS, HUB } from './city/models.js';
+import { WHEEL_HUB } from './city/civic.js';
+import { createPlane } from './city/plane.js';
 import { roadGeometry, highwayGeometry, rampGeometry, DX, DZ, ROAD_HALF, AVENUE_HALF } from './city/roads.js';
 import { railGeometry, crossingGeometry, stationGeometry, shelterGeometry } from './city/rails.js';
 import { createTransit } from './city/transit.js';
@@ -18,8 +20,38 @@ const WIND_DIR = 0.6; // every turbine faces the same breeze
 const FACING = [2, 1, 0, 3]; // DIR towards a road -> quarter turns that point a model's front (+z) at it
 const QCOS = [1, 0, -1, 0], QSIN = [0, 1, 0, -1];
 const SIDE_COS = [0, 1, 0, -1], SIDE_SIN = [1, 0, -1, 0]; // turns a +x-side model (bus shelter) to side DIR d
-const ICON_BLOCK = 3; // at most one icon of each type per 3x3 tiles, so a big outage is not a wall of icons
+const ICON_BLOCK = 3; // group zone warnings in 3x3 blocks; each facility keeps its own badges
 const ICON_COLS = Math.ceil(SIZE / ICON_BLOCK), ICON_MID = (ICON_BLOCK - 1) / 2;
+
+function facing(w, i, size) {
+  const x = i % SIZE, y = (i / SIZE) | 0, v = w.variant[i];
+  const shore = w.kind[i] === KIND.PUMP || w.kind[i] === KIND.SEAPORT;
+  for (let n = 0; n < 4; n++) {
+    const dir = (v + n) & 3;
+    for (let j = 0; j < size; j++) {
+      const tx = x + (DX[dir] ? (DX[dir] < 0 ? -1 : size) : j);
+      const ty = y + (DZ[dir] ? (DZ[dir] < 0 ? -1 : size) : j);
+      if (!inBounds(tx, ty)) continue;
+      const tile = ty * SIZE + tx;
+      if (shore ? w.terrain[tile] === TERRAIN.WATER : w.kind[tile] === KIND.ROAD) return FACING[dir];
+    }
+  }
+  return v & 3;
+}
+
+// Only the north-west part emits an instance. Different parts can supply the power and the road.
+export function buildingSite(w, i) {
+  const size = sizeOf(w.kind[i]);
+  if (size > 1 && w.level[i]) return null;
+  let power = false, access = false;
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const j = i + y * SIZE + x;
+    power ||= !!w.powered[j];
+    access ||= !!w.roadAccess[j];
+  }
+  const offset = (size - SIZE) / 2;
+  return { x: i % SIZE + offset, z: ((i / SIZE) | 0) + offset, rot: facing(w, i, size), power, access };
+}
 
 // One Lambert material for the whole city. Vertex attribute aGlow (see build.js) + per-instance aSeed
 // decide which vertices take the instance tint and which windows light up as uNight rises.
@@ -34,12 +66,13 @@ function cityMaterial(night) {
         float gh = fract(aGlow * 37.31 + aSeed * 11.17);
         // windows switch on one by one through dusk; about a third never do; aSeed 0 = no power
         vLit = aGlow > 1.5 ? smoothstep(0.3, 0.55, uNight)
-          : (aGlow > 0.0 && aSeed > 0.0 && gh < 0.58) ? step(0.3 + gh * 0.6, uNight) : 0.0;`);
+          : (aGlow > 0.0 && aSeed > 0.0 && gh < 0.58) ? step(0.3 + gh * 0.6, uNight) : 0.0;
+        if (aGlow > 1.5 && color.b > color.r) vLit = -vLit;`);
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying float vLit;')
       // a lit window shows its lamp, not moonlight on glass
-      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= 1.0 - 0.85 * vLit;')
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vLit * vec3(1.0, 0.56, 0.18) * 0.95;');
+      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= 1.0 - 0.85 * abs(vLit);')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += abs(vLit) * (vLit < 0.0 ? vec3(0.12, 0.5, 1.0) : vec3(1.0, 0.56, 0.18)) * 0.95;');
   };
   return mat;
 }
@@ -73,19 +106,19 @@ function iconTexture() {
 
 function createIcons(scene) {
   const mat = new THREE.MeshBasicMaterial({ map: iconTexture(), alphaTest: 0.5, toneMapped: false, fog: false });
-  const max = ICON_COLS ** 2;
+  const blocks = ICON_COLS ** 2;
   return [0, 1].map((k) => {
     const geo = new THREE.PlaneGeometry(1, 1);
     const uv = geo.attributes.uv;
     for (let i = 0; i < uv.count; i++) uv.setX(i, (uv.getX(i) + k) / 2);
-    const mesh = new THREE.InstancedMesh(geo, mat, max);
+    const mesh = new THREE.InstancedMesh(geo, mat, N);
     mesh.frustumCulled = false;
     mesh.count = 0;
     mesh.renderOrder = 5;
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     scene.add(mesh);
     // per icon: resting x, y, z + sideways offset in icon widths
-    return { mesh, at: new Float32Array(max * 4), n: 0, best: new Uint8Array(max), slot: new Uint16Array(max) };
+    return { mesh, at: new Float32Array(N * 4), n: 0, best: new Uint8Array(blocks), slot: new Uint16Array(blocks) };
   });
 }
 
@@ -108,14 +141,18 @@ export function createCityLayer(scene) {
     zoneBase[kind] = defs.length;
     for (const level of models[key]) for (const model of level) def(model, tints, { tint: true, seed: true });
   }
-  [KIND.RES, KIND.COM, KIND.IND].forEach((kind, k) => { lotDef[kind] = def(models.lots[k], null, { cast: false }); });
+  [KIND.RES, KIND.COM, KIND.IND].forEach((kind, k) => { lotDef[kind] = models.lots[k].map((m) => def(m, null, { cast: false })); });
   const parkDef = models.park.map((model) => def(model, null, { seed: true }));
   const coalDef = def(models.coal, null, { seed: true });
   const windDef = def(models.windTower, null, { seed: true });
   const towerDef = def(models.tower, null, { seed: true });
-  const schoolDef = def(models.school, null, { seed: true });
-  const clinicDef = def(models.clinic, null, { seed: true });
-  const rotor = batch(models.windRotor.geo);
+  const rubbleDef = models.rubble.map((model) => def(model));
+  const civicDef = [];
+  for (const name of ['school', 'clinic', 'police', 'fire', 'pump', 'watertower', 'statue', 'solar', 'university', 'mayor', 'wheel', 'nuclear', 'stadium', 'seaport', 'airport']) {
+    civicDef[KIND[name.toUpperCase()]] = def(models[name], null, { seed: true, cap: 4 });
+  }
+  const rotor = batch(models.windRotor.geo), wheelRotor = batch(models.wheelRotor.geo, { cap: 1 });
+  const fly = createPlane(scene, mat);
   const roadBatch = []; // index: avenue * 32 + bridge * 16 + mask
   for (let k = 0; k < 64; k++) roadBatch.push(batch(roadGeometry(k & 15, !!(k & 16), k > 31), { cap: 16, cast: !!(k & 16) })); // only bridges cast
   const railBatch = []; // index: bridge * 16 + mask
@@ -144,13 +181,14 @@ export function createCityLayer(scene) {
   // road tiles meeting the highway head-on: 1 + the side it is on, + RAMP when drawn as slip roads (see traffic.js)
   const gate = new Int8Array(N);
   let gateN = 0;
-  const popList = new Int32Array(N), roadList = new Int32Array(N), windList = new Int32Array(N);
-  let popN = 0, roadN = 0, windN = 0, time = 0, world = null;
+  const popList = new Int32Array(N), roadList = new Int32Array(N), rotorList = new Int32Array(N);
+  let popN = 0, roadN = 0, rotorN = 0, time = 0, world = null;
+  let airport = -1, runwayX = 0, runwayZ = 0, departure = 0;
 
   // (Re)write the model instance of tile i at pop progress p.
-  function place(i, p) {
+  function place(i, p, x, z) {
     const e = p < 1 ? easeOutBack(p) : 1;
-    defs[tDef[i]].batch.put(tSlot[i], (i % SIZE) + 0.5 - SIZE / 2, 0, ((i / SIZE) | 0) + 0.5 - SIZE / 2, tCos[i], tSin[i], 0.55 + 0.45 * e, tSy[i] * e);
+    defs[tDef[i]].batch.put(tSlot[i], x, 0, z, tCos[i], tSin[i], 0.55 + 0.45 * e, tSy[i] * e);
   }
 
   function sync(w) {
@@ -160,7 +198,9 @@ export function createCityLayer(scene) {
     for (const bt of batches) bt.reset();
     smoke.reset();
     for (const ic of icons) { ic.n = 0; ic.best.fill(0); }
-    roadN = windN = 0;
+    roadN = rotorN = 0;
+    const previousAirport = airport;
+    airport = -1;
     const road = (x, y) => x >= 0 && y >= 0 && x < SIZE && y < SIZE && kind[y * SIZE + x] === KIND.ROAD;
     const shelter = new Map(); // bus stop tile -> colour of the first line stopping there
     for (const line of w.lines) if (line.mode === 'bus') for (const st of line.stops) if (!shelter.has(st)) shelter.set(st, line.color);
@@ -174,8 +214,8 @@ export function createCityLayer(scene) {
     gateN = 0;
     for (let y = 0, i = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++, i++) {
       const k = kind[i], lv = level[i], v = variant[i];
-      const wx = x + 0.5 - SIZE / 2, wz = y + 0.5 - SIZE / 2;
-      const now = k | lv << 4;
+      let wx = x + 0.5 - SIZE / 2, wz = y + 0.5 - SIZE / 2;
+      const now = k | lv << 5 | w.density[i] << 9;
       const changed = key[i] !== now;
       key[i] = now;
       tDef[i] = -1;
@@ -232,23 +272,30 @@ export function createCityLayer(scene) {
       }
 
       let d, rot = v & 3, sy = 1, built = true;
-      const zone = k === KIND.RES || k === KIND.COM || k === KIND.IND;
-      const facility = k === KIND.SCHOOL || k === KIND.CLINIC;
-      if (zone && lv === 0) { d = lotDef[k]; rot = 0; built = false; }
-      else if (zone || facility) {
-        if (zone) {
-          d = zoneBase[k] + (lv - 1) * 3 + (v >> 2) % 3;
-          sy = 0.9 + ((v * 37) & 15) / 15 * (lv === 1 ? 0.15 : 0.28); // ragged skyline
-        } else d = k === KIND.SCHOOL ? schoolDef : clinicDef;
-        for (let n = 0; n < 4; n++) { // front door towards a road if one is next door
-          const dir = (v + n) & 3;
-          if (road(x + DX[dir], y + DZ[dir])) { rot = FACING[dir]; break; }
-        }
+      const zone = isZone(k);
+      const facility = CIVIC.has(k) || k === KIND.PUMP;
+      let power = powered[i], access = roadAccess[i];
+      if (zone && lv === 0) { d = lotDef[k][w.density[i]]; rot = 0; built = false; }
+      else if (zone) {
+        d = zoneBase[k] + (lv - 1) * 3 + (v >> 2) % 3;
+        sy = 0.9 + ((v * 37) & 15) / 15 * (lv === 1 ? 0.15 : 0.28); // ragged skyline
+        rot = facing(w, i, 1);
       } else if (k === KIND.PARK) d = parkDef[v % 3];
       else if (k === KIND.COAL) d = coalDef;
-      else if (k === KIND.WIND) { d = windDef; windList[windN++] = i; rotor.slot(); }
+      else if (k === KIND.WIND) { d = windDef; rotorList[rotorN++] = i; rotor.slot(); }
       else if (k === KIND.TOWER) d = towerDef;
-      else continue;
+      else if (k === KIND.RUBBLE) { d = rubbleDef[v % 3]; built = false; }
+      else {
+        const site = buildingSite(w, i);
+        if (!site) { popT[i] = 1; continue; }
+        d = civicDef[k];
+        ({ x: wx, z: wz, rot, power, access } = site);
+        if (k === KIND.WHEEL) { rotorList[rotorN++] = i; wheelRotor.slot(); }
+        if (k === KIND.AIRPORT && power && access && airport < 0) {
+          airport = i; runwayX = wx; runwayZ = wz;
+          if (fresh || airport !== previousAirport) departure = time;
+        }
+      }
 
       const D = defs[d], bt = D.batch, s = bt.slot();
       tDef[i] = d; tSlot[i] = s; tSy[i] = sy;
@@ -256,22 +303,26 @@ export function createCityLayer(scene) {
       tSin[i] = k === KIND.WIND ? Math.sin(WIND_DIR) : QSIN[rot];
       if (fresh || !built) popT[i] = 1;
       else if (changed) popT[i] = 0;
-      place(i, popT[i]);
+      place(i, popT[i], wx, wz);
       if (bt.tint) D.tints[(v >> 4) % D.tints.length].toArray(bt.col, s * 3);
-      if (bt.seed) bt.sd[s] = (zone || facility) && !powered[i] ? 0 : (v + 1) / 256;
+      if (bt.seed) bt.sd[s] = (zone || facility) && !power ? 0 : (v + 1) / 256;
 
-      if (k === KIND.COAL || (k === KIND.IND && lv >= 2 && powered[i])) {
+      if (k === KIND.COAL || k === KIND.NUCLEAR || (k === KIND.IND && lv >= 2 && power)) {
         for (const p of D.smoke) smoke.add(wx + p[0] * tCos[i] + p[2] * tSin[i], p[1] * sy, wz - p[0] * tSin[i] + p[2] * tCos[i], p[3], p[4]);
       }
       if (zone || facility) {
-        const both = !powered[i] && !roadAccess[i], block = ((y / ICON_BLOCK) | 0) * ICON_COLS + ((x / ICON_BLOCK) | 0);
-        // Prefer a facility over a nearby lot when sharing an outage badge.
-        const off = facility ? 1 : 2 + Math.abs(x % ICON_BLOCK - ICON_MID) + Math.abs(y % ICON_BLOCK - ICON_MID);
+        const both = !power && !access, block = ((y / ICON_BLOCK) | 0) * ICON_COLS + ((x / ICON_BLOCK) | 0);
+        const off = 1 + Math.abs(x % ICON_BLOCK - ICON_MID) + Math.abs(y % ICON_BLOCK - ICON_MID);
         for (let t = 0; t < 2; t++) {
           const ic = icons[t];
-          if ((t ? roadAccess[i] : powered[i]) || (ic.best[block] && ic.best[block] <= off)) continue;
-          const o = (ic.best[block] ? ic.slot[block] : (ic.slot[block] = ic.n++)) * 4;
-          ic.best[block] = off;
+          if (t ? access : power) continue;
+          let o;
+          if (facility) o = ic.n++ * 4;
+          else {
+            if (ic.best[block] && ic.best[block] <= off) continue;
+            o = (ic.best[block] ? ic.slot[block] : (ic.slot[block] = ic.n++)) * 4;
+            ic.best[block] = off;
+          }
           ic.at[o] = wx; ic.at[o + 1] = D.h * sy + 0.3; ic.at[o + 2] = wz;
           ic.at[o + 3] = both ? t - 0.5 : 0; // side by side when both are missing
         }
@@ -293,19 +344,21 @@ export function createCityLayer(scene) {
     transit.setWorld(w, transit.crossingsOf(w));
   }
 
-  // Rotor instance = translate(hub) * rotY(WIND_DIR) * rotZ(spin) * scale(pop).
+  // Rotor and base batches have identical slot order within each kind.
   function spinRotors() {
-    const m = rotor.m, c = Math.cos(WIND_DIR), s = Math.sin(WIND_DIR);
-    for (let k = 0, o = 0; k < windN; k++, o += 16) {
-      const i = windList[k], v = world.variant[i];
+    for (let k = 0; k < rotorN; k++) {
+      const i = rotorList[k], v = world.variant[i], wheel = world.kind[i] === KIND.WHEEL;
+      const m = wheel ? wheelRotor.m : rotor.m, o = tSlot[i] * 16, base = defs[tDef[i]].batch.m;
+      const c = tCos[i], s = tSin[i], depth = wheel ? 0 : HUB[2];
       const e = popT[i] < 1 ? easeOutBack(popT[i]) : 1;
-      const a = time * (2.2 + (v & 7) * 0.12) + v, ca = Math.cos(a) * e, sa = Math.sin(a) * e;
+      const a = wheel ? time * 0.17 : time * (2.2 + (v & 7) * 0.12) + v, ca = Math.cos(a) * e, sa = Math.sin(a) * e;
       m[o] = c * ca; m[o + 1] = sa; m[o + 2] = -s * ca; m[o + 3] = 0;
       m[o + 4] = -c * sa; m[o + 5] = ca; m[o + 6] = s * sa; m[o + 7] = 0;
       m[o + 8] = s * e; m[o + 9] = 0; m[o + 10] = c * e; m[o + 11] = 0;
-      m[o + 12] = (i % SIZE) + 0.5 - SIZE / 2 + s * HUB[2]; m[o + 13] = HUB[1] * e; m[o + 14] = ((i / SIZE) | 0) + 0.5 - SIZE / 2 + c * HUB[2]; m[o + 15] = 1;
+      m[o + 12] = base[o + 12] + s * depth; m[o + 13] = (wheel ? WHEEL_HUB : HUB[1]) * e; m[o + 14] = base[o + 14] + c * depth; m[o + 15] = 1;
     }
-    rotor.dirty = windN > 0;
+    rotor.dirty = rotor.n > 0;
+    wheelRotor.dirty = wheelRotor.n > 0;
   }
 
   // Icons face the camera, bob, and keep a roughly constant on-screen size between zoom limits.
@@ -338,10 +391,12 @@ export function createCityLayer(scene) {
     for (let k = popN - 1; k >= 0; k--) {
       const i = popList[k];
       popT[i] = dt > 0 ? Math.min(1, popT[i] + dt / POP_TIME) : 1;
-      if (tDef[i] >= 0) place(i, popT[i]);
+      const m = defs[tDef[i]].batch.m, o = tSlot[i] * 16;
+      place(i, popT[i], m[o + 12], m[o + 14]);
       if (popT[i] >= 1) popList[k] = popList[--popN];
     }
-    if (windN) spinRotors();
+    if (rotorN) spinRotors();
+    fly(time - departure, runwayX, runwayZ, tCos[airport], tSin[airport], airport >= 0 && popT[airport] === 1 && world.operating[KIND.AIRPORT] > 0);
     for (const bt of batches) if (bt.dirty) bt.upload(false);
     transit.check(world); // the sim re-routes lines once a day, without a tile change
     transit.update(dt, env.night, traffic);

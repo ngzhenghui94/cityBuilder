@@ -17,7 +17,8 @@ export function createCameraRig(canvas) {
   const goal = { target: new THREE.Vector3(), yaw: cur.yaw, pitch: cur.pitch, dist: cur.dist };
   const keys = new Set();
   const hit = new THREE.Vector3();
-  let lastX = 0, lastY = 0;
+  let lastX = 0, lastY = 0, focusing = false;
+  const corners = [[0, 0], [0, 0], [0, 0], [0, 0]];
 
   function place() {
     const c = Math.cos(cur.pitch);
@@ -38,6 +39,32 @@ export function createCameraRig(canvas) {
     return ray.ray.intersectPlane(ground, out);
   }
 
+  // Clockwise from top left, in minimap pixels. Don't clip to the map: the HUD clips the polygon.
+  function viewCorners() {
+    for (let n = 0; n < 4; n++) {
+      ndc.set(n === 0 || n === 3 ? -1 : 1, n < 2 ? 1 : -1);
+      ray.setFromCamera(ndc, camera);
+      if (!ray.ray.intersectPlane(ground, hit)) ray.ray.at(camera.far, hit);
+      corners[n][0] = hit.x + HALF;
+      corners[n][1] = hit.z + HALF;
+    }
+    return corners;
+  }
+
+  function focus(i) {
+    goal.target.set((i % SIZE) + 0.5 - HALF, 0, ((i / SIZE) | 0) + 0.5 - HALF);
+    goal.dist = Math.min(cur.dist, 26);
+    focusing = true;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) setView({});
+  }
+
+  function interruptFocus() {
+    if (!focusing) return;
+    focusing = false;
+    goal.target.copy(cur.target);
+    goal.dist = cur.dist;
+  }
+
   // Move the goal target along the view-relative ground axes.
   function pan(right, forward) {
     const s = Math.sin(goal.yaw), c = Math.cos(goal.yaw);
@@ -53,6 +80,7 @@ export function createCameraRig(canvas) {
   }
 
   function move(dx, dy, zoom = 1) {
+    interruptFocus();
     const upp = (2 * goal.dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / canvas.clientHeight;
     pan(-dx * upp, (dy * upp) / Math.sin(goal.pitch));
     goal.dist *= zoom;
@@ -76,6 +104,7 @@ export function createCameraRig(canvas) {
     lastY = e.clientY;
     const rotate = e.buttons & 4 || (e.buttons & 2 && e.altKey);
     if (rotate) {
+      interruptFocus();
       goal.yaw -= dx * 0.006;
       goal.pitch += dy * 0.005;
       limit();
@@ -84,6 +113,7 @@ export function createCameraRig(canvas) {
 
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
+    interruptFocus();
     const delta = e.deltaY * (e.deltaMode === 1 ? 16 : 1);
     const before = goal.dist;
     goal.dist = clamp(before * Math.exp(delta * (e.ctrlKey ? 0.01 : 0.0015)), MIN_DIST, MAX_DIST);
@@ -95,7 +125,7 @@ export function createCameraRig(canvas) {
   window.addEventListener('keydown', (e) => {
     // also clears: macOS never sends keyup for keys released while Cmd is held
     if (e.ctrlKey || e.metaKey) return keys.clear();
-    if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable]')) return;
+    if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable], dialog[open]')) return;
     keys.add(e.code);
   });
   window.addEventListener('keyup', (e) => keys.delete(e.code));
@@ -105,10 +135,13 @@ export function createCameraRig(canvas) {
 
   function update(dt) {
     if (keys.size) {
+      const right = axis('KeyD', 'ArrowRight', 'KeyA', 'ArrowLeft'), forward = axis('KeyW', 'ArrowUp', 'KeyS', 'ArrowDown');
+      const turn = axis('KeyE', '', 'KeyQ', ''), tilt = axis('KeyR', '', 'KeyF', '');
+      if (right || forward || turn || tilt) interruptFocus();
       const step = goal.dist * 0.7 * dt;
-      pan(axis('KeyD', 'ArrowRight', 'KeyA', 'ArrowLeft') * step, axis('KeyW', 'ArrowUp', 'KeyS', 'ArrowDown') * step);
-      goal.yaw += axis('KeyE', '', 'KeyQ', '') * 1.6 * dt;
-      goal.pitch += axis('KeyR', '', 'KeyF', '') * 0.9 * dt;
+      pan(right * step, forward * step);
+      goal.yaw += turn * 1.6 * dt;
+      goal.pitch += tilt * 0.9 * dt;
       limit();
     }
     const k = 1 - Math.exp(-dt * 12);
@@ -116,6 +149,7 @@ export function createCameraRig(canvas) {
     cur.yaw += (goal.yaw - cur.yaw) * k;
     cur.pitch += (goal.pitch - cur.pitch) * k;
     cur.dist += (goal.dist - cur.dist) * k;
+    if (focusing && cur.target.distanceToSquared(goal.target) < 1e-6 && Math.abs(cur.dist - goal.dist) < 0.001) focusing = false;
     place();
   }
 
@@ -126,6 +160,7 @@ export function createCameraRig(canvas) {
 
   // Jump straight to a view (no easing). Any of target [x, z], yaw, pitch, dist.
   function setView(view) {
+    focusing = false;
     if (view.target) goal.target.set(view.target[0], 0, view.target[1]);
     for (const key of ['yaw', 'pitch', 'dist']) if (view[key] !== undefined) goal[key] = view[key];
     limit();
@@ -135,5 +170,5 @@ export function createCameraRig(canvas) {
   }
 
   place();
-  return { camera, update, move, setAspect, setView, groundPoint, target: cur.target, get dist() { return cur.dist; } };
+  return { camera, update, move, setAspect, setView, focus, viewCorners, groundPoint, target: cur.target, get dist() { return cur.dist; } };
 }

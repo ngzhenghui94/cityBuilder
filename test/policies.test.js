@@ -56,6 +56,7 @@ test('even at maximum demand, grants grow eligible lots that miss the normal gro
   for (const [tool, key, policy] of [[T.res, 'r', 'housing'], [T.com, 'c', 'enterprise'], [T.ind, 'i', 'enterprise']]) {
     const w = town();
     applyTool(w, T.bulldoze, 25, 33);
+    assert.ok(applyTool(w, T.watertower, 25, 33));
     assert.ok(applyTool(w, tool, 29, 31));
     setTax(w, 0);
     refreshTransport(w);
@@ -83,6 +84,17 @@ test('filters cut pollution at both sources, improve land and bill only polluter
   assert.deepEqual(w.pollution, pollution);
   assert.equal(w.landValue[factory], land);
   assert.equal(budget(w).policies, 0);
+});
+
+test('watch bills residents; smoke alarms also cover jobs', () => {
+  const w = town(), crime = w.crimeRate;
+  assert.ok(setPolicy(w, 'watch', true).ok);
+  assert.ok(w.crimeRate < crime);
+  assert.equal(budget(w).policies, 0.72);
+  assert.ok(setPolicy(w, 'watch', false).ok);
+  assert.equal(w.crimeRate, crime);
+  assert.ok(setPolicy(w, 'alarms', true).ok);
+  assert.equal(budget(w).policies, 0.73);
 });
 
 test('free transit shifts commuters onto lines immediately, waives every fare but not upkeep, and reverses', () => {
@@ -134,9 +146,9 @@ test('paused build, tax and fleet forecasts match the next unchanged day without
   tick(w);
   const last = [w.income, w.expenses];
   assert.ok(applyTool(w, T.avenue, 30, 32));
-  assert.equal(budget(w).upkeep, 32.35); // roads, avenue, rails, stations, coal, school and clinic
+  assert.equal(budget(w).upkeep, 31.35); // roads, avenue, rails, stations, coal, school and clinic
   setTax(w, 11);
-  assert.equal(budget(w).taxes, 18.66);
+  assert.equal(budget(w).taxes, 19.93); // land value above 100 raises home tax to 14.48, plus 1.58 and 3.87 for jobs
   routes(w);
   const initial = budget(w);
   assert.ok(setVehicles(w, w.lines[1].id, 2).ok);
@@ -146,7 +158,7 @@ test('paused build, tax and fleet forecasts match the next unchanged day without
   assert.deepEqual([w.income, w.expenses], last);
   assert.equal(projection.vehicles, MODES.train.upkeep + 2 * MODES.bus.upkeep);
   assert.ok(projection.wear > 0);
-  assert.equal(projection.expenses, Number((32.35 + projection.vehicles + projection.wear + 1.2).toFixed(2)));
+  assert.equal(projection.expenses, Number((31.35 + projection.vehicles + projection.wear + 1.2).toFixed(2)));
   tick(w);
   assert.equal(w.income, projection.income);
   assert.equal(w.expenses, projection.expenses);

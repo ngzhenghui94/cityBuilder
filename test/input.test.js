@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SIZE, idx, KIND, TOOL_BY_ID as T } from '../src/sim/constants.js';
 import { createWorld, applyTool, recompute } from '../src/sim/world.js';
-import { lineTiles, rectTiles, dragTiles, serviceHint } from '../src/ui/input.js';
+import { lineTiles, rectTiles, dragTiles, previewTiles, serviceHint } from '../src/ui/input.js';
 
 const keys = (tiles) => tiles.map((t) => `${t.x},${t.y}`);
 
@@ -49,12 +49,42 @@ test('service previews predict coverage from a neighbouring grid before placemen
   applyTool(w, T.wind, 30, 30);
   assert.match(serviceHint(w, KIND.SCHOOL, { x: 31, y: 30 }), /needs road\)/);
   applyTool(w, T.road, 30, 31);
-  for (const [tool, x, total] of [[T.school, 31, 'schoolResidents'], [T.clinic, 29, 'clinicResidents']]) {
-    const hint = serviceHint(w, tool.kind, { x, y: 30 });
-    assert.ok(applyTool(w, tool, x, 30));
-    assert.equal(w[total], w.population);
-    assert.ok(hint.endsWith(`+${w[total]} newly covered`), hint);
+  for (const [tool, x, y] of [[T.school, 31, 30], [T.clinic, 29, 30], [T.police, 31, 31], [T.fire, 29, 31]]) {
+    const hint = serviceHint(w, tool.kind, { x, y });
+    assert.ok(applyTool(w, tool, x, y));
+    const covered = w[`${tool.id}Residents`];
+    assert.equal(covered, w.population);
+    assert.ok(hint.endsWith(`+${covered} newly covered`), hint);
+    assert.match(serviceHint(w, tool.kind, { x: 30, y: 32 }), /\+0 newly covered/);
   }
+});
+
+test('service previews follow each department’s funded reach', () => {
+  const w = createWorld();
+  const site = { x: 30, y: 30 };
+  w.kind[idx(34, 30)] = w.kind[idx(36, 30)] = KIND.RES;
+  w.level[idx(34, 30)] = w.level[idx(36, 30)] = 1;
+  for (const [tool, dept, normal, reduced] of [
+    [T.school, 'education', 4, 0], [T.clinic, 'health', 4, 0],
+    [T.police, 'police', 8, 4], [T.fire, 'fire', 8, 4],
+  ]) {
+    assert.ok(serviceHint(w, tool.kind, site).includes(`+${normal} once connected`));
+    w.funding[dept] = 50;
+    assert.ok(serviceHint(w, tool.kind, site).includes(`+${reduced} once connected`));
+  }
+});
+
+test('building and bulldozing outline the same whole site but charge once', () => {
+  const w = createWorld();
+  w.milestone = 4;
+  w.money = 20000;
+  const site = previewTiles(w, T.airport, [{ x: 30, y: 30 }]);
+  assert.deepEqual(keys(site.outline), keys(rectTiles(29, 29, 32, 32)));
+  assert.deepEqual(keys(site.targets), ['30,30']);
+  assert.ok(applyTool(w, T.airport, 30, 30));
+  const demolition = previewTiles(w, T.bulldoze, rectTiles(31, 32, 33, 32));
+  assert.deepEqual(keys(demolition.outline), [...keys(site.outline), '33,32']);
+  assert.deepEqual(keys(demolition.targets), ['31,32', '33,32']);
 });
 
 test('service previews distinguish isolated sites, row edges and full grids', () => {

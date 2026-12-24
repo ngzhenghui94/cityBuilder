@@ -1,0 +1,351 @@
+/* The name, cash and page controls stay outside the scrolling sheet. */
+.hall header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  gap: 0.9rem;
+}
+.hall header input {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  padding: 0.2em 0.3em;
+  font: inherit;
+  font-size: 1.35em;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  background: #fffaee;
+  border: 1px solid var(--edge);
+  border-radius: 0.45rem;
+  caret-color: var(--accent);
+  text-overflow: ellipsis;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.hall header input::placeholder {
+  color: var(--soft);
+  opacity: 1;
+}
+.hall header strong span {
+  font-size: inherit;
+}
+.hall header .net {
+  color: var(--good);
+}
+.hall header .bad {
+  color: var(--bad);
+}
+.hallNav {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 0.45rem;
+}
+.hallNav button {
+  padding-inline: 0;
+}
+.hallNav [aria-selected='true'] {
+  background: var(--accent);
+  border-color: var(--accent-edge);
+  color: var(--accent-ink);
+}
+#hall-body {
+  min-height: 0;
+  overflow-wrap: anywhere;
+}
+#hall-body:focus-visible {
+  outline-offset: -0.3rem;
+}
+
+/* Budget */
+.hall .accounts {
+  padding-top: 1.2rem;
+  grid-template-columns: minmax(0, 1fr) 19rem;
+}
+.allocations h3 {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 0.35em;
+}
+.allocations h3:not(:first-child) {
+  margin-top: 1.15em;
+  padding-top: 0.95em;
+  border-top: 1px solid var(--edge);
+}
+.allocations h3 span {
+  color: var(--soft);
+  font-size: 0.83em;
+  font-weight: 550;
+  letter-spacing: normal;
+}
+.allocations p {
+  margin-bottom: 0.5rem;
+}
+.allocation {
+  display: grid;
+  grid-template-columns: 6.1em 3em minmax(0, 1fr) 8em;
+  align-items: center;
+  column-gap: 0.55em;
+  margin-bottom: 0.55em;
+  cursor: pointer;
+}
+.allocation strong {
+  color: var(--accent-edge);
+  text-align: right;
+}
+.allocation b:last-of-type {
+  text-align: right;
+  font-weight: 600;
+}
+.allocation input {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.2rem;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.allocation .terms {
+  grid-column: 1 / -1;
+}
+.allocations ol {
+  margin: 0.65rem 0;
+  padding-left: 1.5rem;
+}
+.loanActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block: 0.75rem 0.5rem;
+}
+.ledger dl {
+  column-gap: 0.55rem;
+}
+.ledger .balance {
+  font-size: 1.05em;
+  margin-bottom: 0.4em;
+}
+
+/* Advisors and news */
+.advisor, .newsItem {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0.65em 1em;
+  align-items: center;
+  padding-block: 1em;
+}
+.advisor + .advisor, .newsItem {
+  border-top: 1px solid var(--edge);
+}
+.advisor svg {
+  align-self: start;
+  width: 3.3rem;
+  height: 3.3rem;
+  stroke: #3a3630;
+  stroke-width: 1.45;
+}
+.advisor h3 {
+  display: flex;
+  gap: 0.3em 0.7em;
+  align-items: baseline;
+  flex-wrap: wrap;
+  margin-bottom: 0.35em;
+}
+.advisor h3 span {
+  font-size: 0.82em;
+  letter-spacing: normal;
+}
+.advisor .warn {
+  color: var(--warn);
+}
+.advisor .good {
+  color: var(--good);
+}
+.advisor button {
+  max-width: 14em;
+}
+.advisor p, .newsItem p {
+  margin: 0.15em 0 0;
+}
+.briefing > h3 {
+  margin: 1.2em 0 0.7em;
+}
+.newsItem strong {
+  color: var(--soft);
+  font-size: 0.93em;
+}
+
+/* Graph axes and labels stay at text size as the SVG stretches. */
+.graphs {
+  display: grid;
+  grid-template-columns: 9.5em minmax(0, 1fr);
+  gap: 2em;
+  padding-block: 1.25em 0.75em;
+}
+.metrics, .periods {
+  display: grid;
+  gap: 0.35em;
+  align-content: start;
+}
+.periods {
+  grid-template-columns: repeat(3, 1fr);
+  max-width: 21em;
+}
+.metrics button, .periods button {
+  padding-inline: 0.15em;
+}
+.historyGraph {
+  padding-right: 0.5em;
+}
+.historyGraph h3 {
+  font-size: 1.3em;
+  margin-bottom: 0.25em;
+}
+.axes {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: 1fr 1fr auto;
+  gap: 0.7em 0.85em;
+  margin: 2em 0 1.25em;
+  text-align: right;
+  color: var(--soft);
+  font-size: 0.93em;
+}
+.axes > span:first-child {
+  align-self: start;
+  transform: translateY(-50%);
+}
+.axes > span:nth-child(2) {
+  align-self: end;
+  transform: translateY(50%);
+}
+.axes > div:last-child {
+  display: flex;
+  justify-content: space-between;
+  grid-column: 2;
+}
+.plot {
+  grid-area: 1 / 2 / 3;
+  position: relative;
+  height: clamp(10rem, 24dvh, 17rem);
+  border-block: 1px solid var(--edge);
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+.plot svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  stroke: var(--accent);
+  stroke-width: 2.5;
+}
+.plot .zero {
+  stroke: var(--soft);
+  stroke-width: 1;
+  stroke-dasharray: 5 4;
+}
+.plot [role='slider'] {
+  position: absolute;
+  inset: 0;
+}
+.plot i {
+  position: absolute;
+  inset-block: 0;
+  width: 1px;
+  background: var(--soft);
+  pointer-events: none;
+}
+.plot i::after {
+  content: '';
+  position: absolute;
+  top: var(--point);
+  left: 50%;
+  width: 0.65em;
+  height: 0.65em;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: var(--accent);
+  border: 2px solid var(--paper);
+}
+.historyGraph .terms {
+  margin-top: 0.25em;
+}
+
+@media (max-width: 670px) {
+  .hall header {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 0.55rem;
+  }
+  .hall header strong {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .hallNav {
+    gap: 0.25rem;
+  }
+  .hall .accounts, .graphs {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.25rem;
+  }
+  .advisor {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .advisor button {
+    grid-column: 2;
+    justify-self: start;
+    max-width: 100%;
+  }
+  .newsItem {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .newsItem p {
+    grid-area: 2 / 1 / 3 / -1;
+  }
+  .metrics {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+@media (max-width: 460px) {
+  .hall header input {
+    font-size: 16px;
+  }
+  .hallNav {
+    font-size: 13px;
+    padding-inline: 0.55rem;
+  }
+  .allocation {
+    grid-template-columns: auto auto 1fr;
+    margin-top: 1em;
+  }
+  .allocation input {
+    grid-area: 2 / 1 / 3 / -1;
+  }
+  .allocation strong {
+    text-align: left;
+  }
+  .advisor {
+    column-gap: 0.65em;
+  }
+  .advisor svg {
+    height: 2.7rem;
+    width: 2.7rem;
+  }
+}
+@media (max-width: 360px) {
+  .hall {
+    max-width: calc(100vw - 0.8rem);
+    --gutter: 0.8rem;
+  }
+  .hallNav {
+    grid-template-columns: repeat(5, auto);
+    font-size: 12px;
+  }
+  .metrics {
+    font-size: 13px;
+  }
+}
+@media (pointer: coarse) {
+  .hall button, .hall input {
+    min-height: 44px;
+  }
+}

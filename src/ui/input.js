@@ -1,8 +1,7 @@
 // Left-button building input. The camera owns right/middle buttons, the wheel and movement keys,
 // so nothing here calls preventDefault.
-import { ECON, KIND, SERVICE_REACH, SIZE, idx, isZone } from '../sim/constants.js';
+import { ECON, KIND, SERVICE, SIZE, idx, isZone, reachOf, sizeOf, footprint, anchorOf } from '../sim/constants.js';
 import { step } from '../sim/transport.js';
-import { beside } from '../sim/wishes.js';
 
 /** L-shaped path from (x0,y0) to (x1,y1): the longer axis is walked first. No duplicate tiles. */
 export function lineTiles(x0, y0, x1, y1) {
@@ -39,10 +38,10 @@ export function dragTiles(mode, a, b) {
 const cash = (n) => '$' + Math.round(n).toLocaleString('en-US');
 
 export function serviceHint(world, kind, { x, y }) {
-  const bit = kind === KIND.SCHOOL ? 1 : 2;
+  const { bit } = SERVICE[kind], radius = reachOf(world, kind);
   let residents = 0, added = 0;
-  for (let row = Math.max(0, y - SERVICE_REACH); row <= Math.min(SIZE - 1, y + SERVICE_REACH); row++) {
-    const span = SERVICE_REACH - Math.abs(row - y);
+  for (let row = Math.max(0, y - radius); row <= Math.min(SIZE - 1, y + radius); row++) {
+    const span = radius - Math.abs(row - y);
     const end = idx(Math.min(SIZE - 1, x + span), row);
     for (let i = idx(Math.max(0, x - span), row); i <= end; i++) {
       if (world.kind[i] !== KIND.RES) continue;
@@ -53,7 +52,7 @@ export function serviceHint(world, kind, { x, y }) {
   }
   const site = idx(x, y);
   const road = world.roadAccess[site];
-  const reach = ` · ${residents} residents in reach · +${added}`;
+  const reach = ` · ${residents.toLocaleString('en-US')} residents in reach · +${added.toLocaleString('en-US')}`;
   let connected = false;
   for (let d = 0; d < 4; d++) {
     const grid = world.powerGrid[step(site, d)];
@@ -67,6 +66,62 @@ export function serviceHint(world, kind, { x, y }) {
   return `${reach} once connected (needs ${needs})`;
 }
 
+// footprint takes the pointer position, not the north-west corner.
+export function buildingTiles(world, anchor) {
+  const kind = world.kind[anchor], offset = (sizeOf(kind) - 1) >> 1;
+  return footprint(kind, anchor % SIZE + offset, Math.floor(anchor / SIZE) + offset);
+}
+
+// Apply and charge once per target, even if the preview covers many more tiles.
+export function previewTiles(world, tool, tiles) {
+  if (sizeOf(tool.kind) > 1) return { targets: tiles, outline: footprint(tool.kind, tiles[0].x, tiles[0].y) };
+  if (tool.kind !== KIND.NONE) return { targets: tiles, outline: tiles };
+  let seen, targets, outline;
+  for (let k = 0; k < tiles.length; k++) {
+    const t = tiles[k], i = idx(t.x, t.y);
+    if (sizeOf(world.kind[i]) === 1) {
+      if (seen) {
+        targets.push(t);
+        outline.push(t);
+      }
+      continue;
+    }
+    if (!seen) {
+      seen = new Set();
+      targets = tiles.slice(0, k);
+      outline = tiles.slice(0, k);
+    }
+    const anchor = anchorOf(world, i);
+    if (seen.has(anchor)) continue;
+    seen.add(anchor);
+    targets.push(t);
+    outline.push(...buildingTiles(world, anchor));
+  }
+  return { targets: targets || tiles, outline: outline || tiles };
+}
+
+function connectionHint(world, kind, tiles) {
+  let linked = false, grid = false, road = false;
+  for (const { x, y } of tiles) {
+    const i = idx(x, y);
+    if (world.roadAccess[i]) road = true;
+    for (let d = 0; d < 4; d++) {
+      const j = step(i, d), k = world.kind[j];
+      if (k && k !== KIND.HIGHWAY) linked = true;
+      if (world.powerGrid[j]) grid = true;
+    }
+  }
+  if (ECON.power[kind]) return linked ? '' : ' · place beside a road or building to share power';
+  if (ECON.water[kind]) {
+    if (kind === KIND.PUMP && !grid) return ' · needs power from a connected plant';
+    return linked ? '' : ' · place beside a road or building to share water';
+  }
+  if (kind === KIND.UNIVERSITY || kind === KIND.STADIUM || kind === KIND.SEAPORT || kind === KIND.AIRPORT) {
+    if (!grid || !road) return ` · needs ${road ? 'power' : grid ? 'a road' : 'a road and power'}`;
+  }
+  return linked ? '' : ' · not connected to the grid';
+}
+
 /** Direction of a drag at tile k of `tiles`: true = north-south, false = east-west, undefined for a lone tile. */
 export function dragAxis(tiles, k) {
   const o = tiles[k - 1] || tiles[k + 1];
@@ -74,14 +129,15 @@ export function dragAxis(tiles, k) {
 }
 
 export function attachInput(canvas, deps) {
-  const { renderer, getWorld, getTool, canPlace, applyTool, tileInfo, onHover, onBuilt, onFail, route } = deps;
+  const { renderer, getWorld, getTool, canPlace, applyTool, tileInfo, onHover, onBuilt, onFail, onInspect, route } = deps;
+  let tap = null;
   let drag = null; // { tool, start, end, tiles } while the left button paints
   let pointer = null; // last client position over the canvas
   let shown = ''; // what the preview currently shows, to skip redundant work on pointermove
 
   function clear() {
     shown = '';
-    renderer.setPreview(null, false);
+    if (getTool()) renderer.setPreview(null, false);
     onHover(null);
   }
 
@@ -97,51 +153,50 @@ export function attachInput(canvas, deps) {
     shown = key;
 
     const world = getWorld();
-    if (!tool) {
-      renderer.setPreview(null, false);
-      return onHover(tileInfo(world, at.x, at.y));
-    }
+    if (!tool) return onHover(tileInfo(world, at.x, at.y));
     if (tool.drag === 'route') {
       // line tools place stops one click at a time; the route builder (main.js) knows the stops so far
       const r = route.check(at);
       renderer.setPreview([at], r.ok);
       return onHover(r.text);
     }
-    const tiles = drag ? (drag.tiles = dragTiles(tool.drag, drag.start, at)) : [at];
-    let count = 0;
-    let cost = 0;
-    let reason;
-    let missingRoad = false;
-    const service = tool.kind === KIND.SCHOOL || tool.kind === KIND.CLINIC;
-    for (const [k, t] of tiles.entries()) {
-      const r = canPlace(world, tool, t.x, t.y, dragAxis(tiles, k));
-      if (r.ok) {
-        count++;
-        cost += r.cost;
-        const i = idx(t.x, t.y);
-        if (isZone(tool.kind) && !world.roadAccess[i]) missingRoad = true;
-        if (tool.kind === KIND.WIND || tool.kind === KIND.COAL) {
-          missingRoad = !beside(world.kind, i, KIND.ROAD);
-        }
-      } else {
+    const { targets, outline } = previewTiles(world, tool, drag ? dragTiles(tool.drag, drag.start, at) : [at]);
+    let count = 0, cost = 0, reason, missingRoad = false, rezoning = false;
+    for (const [k, t] of targets.entries()) {
+      const r = canPlace(world, tool, t.x, t.y, dragAxis(targets, k));
+      // A valid but unaffordable site still has a price and can be compared with other sites.
+      if (!r.ok && !r.cost) {
         reason ??= r.reason;
-        // A valid but unaffordable site still has a price and can be compared with other sites.
-        if (service) cost = r.cost;
+        continue;
+      }
+      count++;
+      cost += r.cost;
+      if (isZone(tool.kind)) {
+        const i = idx(t.x, t.y);
+        if (!world.roadAccess[i]) missingRoad = true;
+        if (world.kind[i] === tool.kind) rezoning = true;
       }
     }
-    // demolition is allowed while broke (see canPlace), so it must not preview as unaffordable
+    // Demolition stays possible while broke.
     const afford = cost <= world.money || tool.kind === KIND.NONE;
-    if (drag) drag.afford = afford;
-    renderer.setPreview(tiles, count > 0 && afford);
-    const what = tiles.length > 1 ? `${tool.label} × ${count}` : tool.label;
-    if (!count && !cost) return onHover(`${tool.label} · ${reason || "can't build here"}`);
-    let hint = '';
-    if (service) hint = serviceHint(world, tool.kind, at);
-    else if (missingRoad && afford) hint = isZone(tool.kind) ? ' · lots out of road reach' : ' · place beside a road to share power';
+    if (drag) {
+      drag.tiles = targets;
+      drag.afford = afford;
+    }
+    renderer.setPreview(outline, count > 0 && afford);
+    if (!count) return onHover(`${tool.label} · ${reason}`);
+    const what = targets.length > 1 ? `${tool.label} × ${count}` : tool.label;
+    let hint = rezoning ? ' · rezoning' : '';
+    if (missingRoad) hint += ' · lots out of road reach';
+    if (SERVICE[tool.kind]) hint = serviceHint(world, tool.kind, at);
+    else if (tool.group === 'Utilities' || tool.kind === KIND.UNIVERSITY || (tool.group === 'Landmarks' && !tool.plant)) {
+      hint = connectionHint(world, tool.kind, outline);
+    }
     onHover(`${what} · ${cash(cost)}${afford ? '' : ' · not enough funds'}${hint}`);
   }
 
   function cancel() {
+    tap = null;
     if (!drag) return;
     drag = pointer = null;
     clear();
@@ -153,6 +208,8 @@ export function attachInput(canvas, deps) {
   canvas.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return cancel();
     const tool = getTool();
+    tap = !tool && !touches.size ? e : null;
+    if (tap && e.pointerType !== 'touch') canvas.setPointerCapture(e.pointerId);
     if (e.pointerType === 'touch') {
       touches.set(e.pointerId, e);
       canvas.setPointerCapture(e.pointerId);
@@ -163,8 +220,9 @@ export function attachInput(canvas, deps) {
       }
       if (tool.drag === 'route') return;
     }
+    if (!tool) return;
     const tile = renderer.pick(e.clientX, e.clientY);
-    if (!tool || !tile) return;
+    if (!tile) return;
     if (tool.drag === 'route') {
       route.click(tile);
       return refresh(true);
@@ -176,10 +234,12 @@ export function attachInput(canvas, deps) {
   });
 
   canvas.addEventListener('pointermove', (e) => {
+    if (tap && (e.buttons & 2 || Math.hypot(e.clientX - tap.clientX, e.clientY - tap.clientY) > 6)) tap = null;
     if (touches.has(e.pointerId)) {
       const last = touches.get(e.pointerId);
       touches.set(e.pointerId, e);
       if (navigating) {
+        if (tap) return;
         const other = [...touches.values()].find((p) => p !== e);
         const span = (p) => Math.max(1, Math.hypot(p.clientX - other.clientX, p.clientY - other.clientY));
         renderer.rig.move((e.clientX - last.clientX) / touches.size, (e.clientY - last.clientY) / touches.size, other ? span(last) / span(e) : 1);
@@ -193,6 +253,10 @@ export function attachInput(canvas, deps) {
   });
 
   canvas.addEventListener('pointerup', (e) => {
+    if (tap?.pointerId === e.pointerId && !getTool()) {
+      tap = null;
+      onInspect(renderer.pick(e.clientX, e.clientY));
+    }
     if (touches.delete(e.pointerId)) {
       if (navigating) {
         navigating = touches.size > 0;
@@ -249,6 +313,11 @@ export function attachInput(canvas, deps) {
     },
     true,
   );
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.repeat || e.target !== document.body || getTool()) return;
+    const tile = renderer.pick(canvas.clientWidth / 2, canvas.clientHeight / 2);
+    if (tile) onInspect(tile);
+  });
   // A hotkey may have switched tools, or a camera key moved the map under a still pointer.
   window.addEventListener('keyup', () => refresh(true));
   return { refresh: () => refresh(true) };

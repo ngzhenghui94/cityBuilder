@@ -10,7 +10,7 @@
 //  4. a second car pass routes the rest around the jams of the first; traffic is the mean of the two passes
 // Industry also sends trucks to the highway, and errands add a fixed share on top of the commute.
 
-import { SIZE, N, KIND, ROADF, ECON, TRAFFIC, MODES, TRANSIT, WORK_RATIO, TOOL_BY_ID } from './constants.js';
+import { SIZE, N, KIND, ROADF, ECON, TRAFFIC, MODES, TRANSIT, WORK_RATIO, TOOL_BY_ID, FUNDING } from './constants.js';
 
 const { ROAD, RAIL, STATION, RES, COM, IND, HIGHWAY } = KIND;
 export const DX = [0, 1, 0, -1], DY = [-1, 0, 1, 0]; // N, E, S, W
@@ -221,7 +221,9 @@ function refreshLine(w, line) {
 }
 
 const round1 = (v) => Math.round(v * 10) / 10;
-const capOf = (w, i) => TRAFFIC.cap[w.level[i] & ROADF.AVENUE ? 1 : 0];
+/** Share of their normal traffic that roads carry at today's funding. */
+export const roadScale = (w) => 0.7 + 0.3 * (w.funding?.roads ?? FUNDING.normal) / FUNDING.normal;
+const capOf = (w, i) => TRAFFIC.cap[w.level[i] & ROADF.AVENUE ? 1 : 0] * roadScale(w);
 /** Travel-time multiplier on road tile i at today's traffic. */
 export function delay(w, i) {
   const r = w.traffic[i] / capOf(w, i);

@@ -20,6 +20,16 @@ export const POLICIES = [
     description: 'Raise rider demand by 50%, up to available commuters. Waive all bus and train fares; vehicles still cost upkeep.',
     cost: () => 0,
   },
+  {
+    id: 'watch', name: 'Neighborhood watch',
+    description: 'Cut crime by a fifth. $0.006 per resident daily.',
+    cost: (w) => w.population * 0.006,
+  },
+  {
+    id: 'alarms', name: 'Smoke alarms',
+    description: 'Halve the chance of accidental fires. $0.004 per resident and job daily.',
+    cost: (w) => (w.population + w.jobs) * 0.004,
+  },
 ];
 
 export function policySlots(world) {

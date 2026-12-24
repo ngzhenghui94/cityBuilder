@@ -1,9 +1,12 @@
-import { TOOLS, TOOL_BY_ID, ECON, MILESTONES, DAYS_PER_MONTH, MONTHS_PER_YEAR, ZOMBIE, MODES, TRANSIT, SERVICE_COLORS, SERVICE_REACH } from '../sim/constants.js';
-
+import { CITY_NAMES, TOOLS, TOOL_BY_ID, ECON, MILESTONES, DAYS_PER_MONTH, MONTHS_PER_YEAR, ZOMBIE, MODES, TRANSIT } from '../sim/constants.js';
 import { WISHES } from '../sim/wishes.js';
-import { icon } from './icons.js';
-import { createCityHall, cash, daily } from './council.js';
+import { DISASTERS } from '../sim/disasters.js';
 import { budget } from '../sim/sim.js';
+import { icon } from './icons.js';
+import { createCityHall, cash, daily, hallSummary } from './council.js';
+import { createToolbar } from './toolbar.js';
+import { createMapPanel } from './mapPanel.js';
+import { createInspector } from './inspector.js';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const SPEEDS = [
@@ -19,16 +22,9 @@ const ZONES = [
 ];
 const TOAST_ICON = { milestone: '', warning: '!', info: 'i' };
 const DRAG_HELP = { line: 'drag to draw a line', rect: 'drag to fill an area', single: 'click to place', route: 'click stops, Enter to open' };
-const VIEW_BUTTONS = [
-  ['city', 'Normal view'],
-  ['traffic', 'Traffic', [['Free', '#4caf50'], ['Busy', '#e5c13b'], ['Slow', '#ee8a2f'], ['Jammed', '#d83c2f']]],
-  ['transit', 'Transit', [['Walk to bus', '#e2a63b'], ['Walk to train', '#3f7fc0']]],
-  ['land', 'Land value', [['Low', '#c23b2f'], ['Average', '#e8d25a'], ['High', '#2f8f4e']]],
-  ['pollution', 'Pollution', [['Clean', '#e9e4d4'], ['Moderate', '#c9a86a'], ['Heavy', '#4a2f3a']]],
-  ['services', 'Services', ['Neither', 'School only', 'Clinic only', 'Both'].map((label, i) => [label, SERVICE_COLORS[i]])],
-];
 
 const nf = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 export const formatMoney = (n) => (n < 0 ? '-$' : '$') + nf.format(Math.abs(n));
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
@@ -48,25 +44,30 @@ function el(tag, props, ...kids) {
 const MARKUP = `
 <header class="panel topbar" aria-label="City status">
   <div class="stat rank">
-    <span class="row"><b data-k="rank"></b><span class="cap" data-k="rankNext"></span></span>
+    <b data-k="cityName"></b>
+    <span class="row"><strong data-k="rank"></strong><span data-k="rankNext"></span></span>
     <span class="bar" data-k="rankBar" role="progressbar" aria-label="Progress to the next rank" aria-valuemin="0" aria-valuemax="100"><i></i></span>
   </div>
   <div class="stat date"><span class="cap">Date</span><b data-k="date"></b></div>
   <div class="stat funds"><span class="cap">Funds <span class="net" data-k="net"></span></span><b data-k="money"></b></div>
   <div class="stat population"><span class="cap">Population</span><b data-k="pop"></b></div>
-  <div class="stat"><span class="cap">Jobs</span><b data-k="jobs"></b></div>
+  <div class="stat jobs"><span class="cap">Jobs</span><b data-k="jobs"></b></div>
   <div class="stat commute" data-k="commuteStat" title="Average commute, door to door">
     <span class="cap">Commute <span class="tag" data-k="jamTag" hidden>jams</span></span><b data-k="commute"></b>
   </div>
-  <div class="stat" title="Commuters riding buses and trains each day"><span class="cap">Transit</span><b data-k="riders"></b></div>
-  <div class="stat"><span class="cap">Happiness</span><b data-k="happy"></b></div>
+  <div class="stat riders" title="Commuters riding buses and trains each day"><span class="cap">Transit</span><b data-k="riders"></b></div>
+  <div class="stat happiness"><span class="cap">Happiness</span><b data-k="happy"></b></div>
   <div class="stat power" data-k="powerStat" title="Power needed / power supplied">
     <span class="cap">Power <span class="tag" data-k="powerTag" hidden>short</span></span><b data-k="power"></b>
+  </div>
+  <div class="stat water" data-k="waterStat" title="Water needed / water supplied">
+    <span class="cap">Water <span class="tag" data-k="waterTag" hidden>short</span></span><b data-k="water"></b>
   </div>
   <div class="stat zombies" data-k="zombieStat" hidden><span class="cap">Zombies</span><b data-k="zombies"></b></div>
   <div class="stat demand" data-k="demand" role="img" title="Demand for new zones: bar to the right = wanted, to the left = too many"></div>
 </header>
 
+<div class="workspace">
 <aside class="panel wishes" aria-label="Town wishes and City Hall">
   <button type="button" data-k="toggleWishes" aria-expanded="true" aria-controls="wish">
     Town wishes <b data-k="balloons"></b>
@@ -81,12 +82,13 @@ const MARKUP = `
     </div>
   </div>
   <button type="button" class="hallLink" data-k="cityHall" aria-haspopup="dialog" aria-keyshortcuts="G">
-    <span>City Hall <kbd>G</kbd></span>
+    <span>City Hall <kbd>G</kbd> <b data-k="urgent" hidden></b></span>
     <span data-k="pledgeSummary">Choose a pledge</span>
   </button>
 </aside>
 
-<div class="toasts" data-k="toasts" role="status" aria-live="polite"></div>
+<aside class="panel inspector" data-k="inspector" hidden></aside>
+<aside class="panel mapPanel" data-k="mapPanel" aria-label="Maps"></aside>
 
 <aside class="panel lines" data-k="linesPanel" aria-label="Transit lines" hidden>
   <div class="head"><h2>Transit lines</h2><button type="button" data-k="linesClose" aria-label="Close transit lines"></button></div>
@@ -94,6 +96,9 @@ const MARKUP = `
   <ol data-k="linesList"></ol>
   <p class="empty" data-k="linesEmpty">No lines yet. Pick <b>Bus line (5)</b> and click road tiles to place stops, or lay <b>Rail (3)</b> with <b>Stations (4)</b> and use <b>Train line (6)</b>.</p>
 </aside>
+
+</div>
+<div class="toasts" data-k="toasts" role="status" aria-live="polite"></div>
 
 <footer class="dock">
   <div class="readouts">
@@ -104,62 +109,56 @@ const MARKUP = `
       <button type="button" data-k="routeCancel">Cancel</button>
     </div>
     <div class="hover" data-k="hover" hidden></div>
-    <div class="panel legend" data-k="legend" hidden>
-      <div class="key" data-k="key"></div>
-      <div data-k="served" hidden></div>
-    </div>
   </div>
+  <div class="panel tray" data-k="tray" hidden></div>
   <div class="panel menu" data-k="menu" role="group" aria-label="Game menu">
     <button type="button" data-a="new">New city</button>
     <button type="button" data-a="save">Save</button>
     <button type="button" data-a="load">Load</button>
     <button type="button" data-a="help" aria-label="Help: list of controls">Help</button>
     <button type="button" data-a="lines" aria-keyshortcuts="L">Lines</button>
-    <button type="button" data-a="zombies" title="Zombie attack: unleash an outbreak">Zombies</button>
+    <button type="button" data-a="disasters" aria-haspopup="dialog">Disasters</button>
   </div>
   <div class="panel tools" data-k="tools" role="toolbar" aria-label="Build tools"></div>
   <div class="panel side">
     <div class="speed" data-k="speed" role="group" aria-label="Game speed"></div>
-    <label class="tax">Tax <input type="range" data-k="tax" step="1" /><output data-k="taxOut"></output></label>
-    <div class="views" data-k="views" role="group" aria-label="Map view (V)"></div>
+    <label class="tax" title="Sets all three taxes. Set individual rates in City Hall.">Tax <input type="range" data-k="tax" aria-label="Tax for all zones" step="1" /><output data-k="taxOut"></output></label>
   </div>
 </footer>
 
-<dialog class="panel" data-k="confirm" aria-labelledby="confirm-title">
+<dialog class="panel newCity" data-k="confirm" aria-labelledby="confirm-title">
   <form method="dialog">
-    <h2 id="confirm-title">Start a new city?</h2>
-    <p>A new map will replace this city. Anything you have not saved is lost.</p>
+    <h2 id="confirm-title">New city</h2>
+    <label>City name <input name="name" maxlength="24" required pattern=".*\\S.*" autocomplete="off" autofocus /></label>
+    <fieldset>
+      <legend>Start with</legend>
+      <label><input type="radio" name="start" value="town" checked /><span>Ready-made town<small>Take over a growing city with roads, jobs and transit.</small></span></label>
+      <label><input type="radio" name="start" value="blank" /><span>Empty land<small>Build from scratch beside the state highway.</small></span></label>
+    </fieldset>
+    <label>Starting funds
+      <select name="funds">
+        <option value="20000">Easy · $20,000</option>
+        <option value="${ECON.startMoney}" selected>Normal · ${formatMoney(ECON.startMoney)}</option>
+        <option value="3000">Hard · $3,000</option>
+      </select>
+    </label>
+    <p>Starting a new city replaces this one. Unsaved work will be lost.</p>
     <div class="actions">
-      <button value="cancel">Keep playing</button>
+      <button value="cancel" formnovalidate>Keep playing</button>
       <button value="ok" class="danger">New city</button>
     </div>
   </form>
 </dialog>
 
-<dialog class="panel" data-k="zconfirm" aria-labelledby="zconfirm-title">
+<dialog class="panel disasters" data-k="disasters" aria-labelledby="disasters-title">
   <form method="dialog">
-    <h2 id="zconfirm-title">Unleash a zombie outbreak?</h2>
-    <p data-k="zombieText"></p>
+    <h2 id="disasters-title">Disasters</h2>
+    <div data-k="disasterList"></div>
     <div class="actions">
-      <button value="cancel">Not today</button>
-      <button value="ok" class="danger">Bring them on</button>
+      <label><input type="checkbox" data-k="randomDisasters" /> Random disasters</label>
+      <button>Close</button>
     </div>
   </form>
-</dialog>
-
-<dialog class="panel hall" data-k="council" aria-labelledby="hall-title">
-  <header>
-    <h2 id="hall-title">City Hall</h2>
-    <span>Time paused</span>
-    <button type="button" data-k="hallClose" aria-label="Close City Hall"></button>
-  </header>
-  <div class="hallNav" role="group" aria-label="City Hall pages">
-    <button type="button" data-k="pledges" aria-controls="hall-body">Pledges</button>
-    <button type="button" data-k="policies" aria-controls="hall-body">Policies &amp; budget</button>
-    <strong data-k="hallFunds"></strong>
-  </div>
-  <div data-k="hallMessage" role="status"></div>
-  <div id="hall-body" data-k="hallBody"></div>
 </dialog>
 
 <dialog class="panel help" data-k="help" aria-labelledby="help-title">
@@ -167,15 +166,15 @@ const MARKUP = `
     <h2 id="help-title">Grow your town</h2>
     <ul>
       <li>Connect a road to the highway at the map edge to boost trade.</li>
-      <li>Zone homes, shops and industry within two tiles of a road. Keep factories away from homes.</li>
-      <li>Build wind turbines or coal plants beside roads. Growth stops when power runs out.</li>
-      <li>Schools and clinics need power and a road within ${ECON.roadReach} tiles. They reach homes up to ${SERVICE_REACH} tiles away, counting across and down. Overlapping sites of the same type count each resident once.</li>
-      <li>A <b>school</b> (${formatMoney(TOOL_BY_ID.school.cost)}, $${ECON.upkeep[TOOL_BY_ID.school.kind]}/day) adds 25 to local land value. A <b>clinic</b> (${formatMoney(TOOL_BY_ID.clinic.cost)}, $${ECON.upkeep[TOOL_BY_ID.clinic.kind]}/day) raises happiness by up to 12 points as more residents gain coverage.</li>
-      <li>Choose the pin in Map views to see <b>Services</b>. Check the resident count before placing a building. Tap the same view again to return to town.</li>
+      <li>Zone homes, shops and industry within ${ECON.roadReach} tiles of a road. Light lots stay small. Medium and dense lots grow taller. Rezone to change the limit.</li>
+      <li>Connect power plants with roads or buildings. Taller buildings also need a water tower or a powered pump on the shore.</li>
+      <li>Schools improve land value. Clinics raise happiness. Police cut crime and fire stations protect nearby buildings. All four need power and a road.</li>
+      <li>Grow your town to unlock landmarks. A stadium, airport and seaport let homes, shops and industry keep growing.</li>
       <li>Widen busy roads or run buses and trains from homes to jobs to reduce traffic and wear.</li>
-      <li>Complete wishes in any order for cash and balloons. Try 4× speed to see new buildings grow.</li>
-      <li>Open <b>City Hall (G)</b> any time to pledge a bond for a grant, set policies or check the daily budget. Time pauses while you decide. Keep pledges to unlock more policy slots.</li>
-      <li>On touchscreens, drag with no tool to pan, or use two fingers to move and pinch to zoom. Tap a selected tool to put it away.</li>
+      <li>Open <b>Maps (M)</b> to see traffic, land value or service coverage. Drag on the minimap to move. Tap the current view to return to town.</li>
+      <li>Tap a selected tool to put it away. Tap any tile to inspect it and see what it needs. Drag to pan or pinch to zoom.</li>
+      <li>Complete wishes for cash and balloons. Open <b>City Hall (G)</b> for pledges, policies, advisors and graphs. The budget sets taxes and service funding, which changes how far services reach.</li>
+      <li>Use <b>Disasters</b> to start a disaster or turn off random ones. Watchtowers fight zombies and giant crabs.</li>
     </ul>
     <div class="cols" data-k="helpBody"></div>
     <div class="actions"><button>Close</button></div>
@@ -187,57 +186,32 @@ export function createUI(root, handlers) {
   const $ = Object.fromEntries([...root.querySelectorAll('[data-k]')].map((n) => [n.dataset.k, n]));
 
   const shortScreen = matchMedia('(max-height: 650px)');
-  let active = null;
+  const narrow = matchMedia('(max-width: 599px)');
   let speedNow = 1;
   let lastSpeed = 1;
   const seen = {};
   const changed = (key, value) => seen[key] !== value && ((seen[key] = value), true);
 
-  // --- tools, in groups
-  const groups = {};
-  const toolButtons = TOOLS.map((tool) => {
-    if (!groups[tool.group]) {
-      groups[tool.group] = el('div', { className: 'group' });
-      groups[tool.group].setAttribute('role', 'group');
-      groups[tool.group].setAttribute('aria-label', tool.group);
-      $.tools.append(groups[tool.group]);
+  const inspector = createInspector($.inspector, handlers, el);
+  const map = createMapPanel($.mapPanel, handlers, el);
+  const { setView, getView } = map;
+  const toolbar = createToolbar($, el, (tool) => {
+    if (tool) {
+      foldShortWishes();
+      inspector.show(null);
     }
-    const b = el(
-      'button',
-      { type: 'button', className: 'tool', onclick: () => setTool(active === tool ? null : tool.id) },
-      el('kbd', { ariaHidden: 'true', textContent: tool.key }),
-      icon(tool.id),
-      el('span', { className: 'lbl', textContent: tool.label }),
-      el('span', { className: 'cost', textContent: formatMoney(tool.cost) }),
-    );
-    if (tool.label.includes(' ') || tool.id === 'tower') {
-      b.append(el('span', { className: 'short', textContent: tool.id === 'tower' ? 'Tower' : tool.label.split(' ')[0] }));
+    handlers.onTool(tool);
+  }, setHoverInfo);
+  const { setTool, getTool } = toolbar;
+
+  function showInspector(info) {
+    if (info && narrow.matches) {
+      if (!$.linesPanel.hidden) openLines(false);
+      map.expand(false);
+      setWishesOpen(false);
     }
-    // the running cost is what sinks a young town, so it is shown next to the price
-    const upkeep = tool.mode ? MODES[tool.mode].upkeep : (ECON.upkeep[tool.kind] || 0) + (tool.grade ? ECON.avenueUpkeep : 0);
-    const per = tool.mode ? (tool.mode === 'bus' ? ' per bus' : ' per train') : '';
-    b.dataset.tip = upkeep ? `${tool.tip} Upkeep $${Math.round(upkeep * 100) / 100}/day${per}.` : tool.tip;
-    b.setAttribute('aria-label', `${tool.label}, ${formatMoney(tool.cost)}, key ${tool.key}. ${b.dataset.tip}`);
-    b.onpointerenter = b.onfocus = () => setHoverInfo(b.dataset.tip, true);
-    b.onpointerleave = b.onblur = () => setHoverInfo(null);
-    groups[tool.group].append(b);
-    return b;
-  });
-  function setTool(id) {
-    const before = active;
-    active = TOOLS.find((t) => t.id === id) || null;
-    toolButtons.forEach((b, i) => b.setAttribute('aria-pressed', TOOLS[i] === active));
-    if (active !== before) {
-      if (active) {
-        foldShortWishes();
-        const button = toolButtons[TOOLS.indexOf(active)];
-        button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-        setHoverInfo(button.dataset.tip, true);
-      } else setHoverInfo(null);
-      handlers.onTool?.(active);
-    }
+    inspector.show(info);
   }
-  setTool(null);
 
   // --- speed
   function setSpeed(speed) {
@@ -256,41 +230,13 @@ export function createUI(root, handlers) {
 
   // --- tax. The slider and its label are re-read from the world on the next update(), so they show the clamped value.
   Object.assign($.tax, { min: ECON.minTax, max: ECON.maxTax });
-  $.tax.oninput = () => {
-    handlers.onTax(Number($.tax.value));
-    seen.tax = undefined;
-  };
-
-  // --- map views
-  let view;
-  const viewButtons = VIEW_BUTTONS.map(([id, label]) => {
-    const b = el('button', { type: 'button', title: label, onclick: () => setView(view === id ? 'city' : id) }, icon(id));
-    b.setAttribute('aria-label', label);
-    $.views.append(b);
-    return b;
-  });
-  function setView(id) {
-    if (id === view) return;
-    view = id;
-    viewButtons.forEach((b, i) => b.setAttribute('aria-pressed', VIEW_BUTTONS[i][0] === id));
-    $.legend.hidden = id === 'city';
-    $.served.hidden = id !== 'services';
-    if (!$.legend.hidden) {
-      const [, title, entries] = VIEW_BUTTONS.find(([name]) => name === id);
-      $.key.replaceChildren(el('strong', { textContent: title }), ...entries.map(([label, color]) => {
-        const swatch = el('i', { className: 'swatch' });
-        swatch.style.background = color;
-        return el('span', {}, swatch, label);
-      }));
-    }
-    handlers.onView?.(id);
-  }
-  setView('city');
+  $.tax.oninput = () => handlers.onTax(Number($.tax.value));
 
   // --- transit lines panel. Rows are rebuilt when the figures change (once a day at most).
   let highlight = null;
   const openLines = (open = $.linesPanel.hidden) => {
     $.linesPanel.hidden = !open;
+    $.mapPanel.hidden = open;
     if (!open) highlight = null;
     handlers.onLines?.(open, highlight);
     seen.lines = undefined;
@@ -347,36 +293,54 @@ export function createUI(root, handlers) {
   const openHelp = () => $.help.open || $.help.showModal();
   const menu = {
     new() {
-      $.confirm.returnValue = ''; // otherwise Escape would reuse the answer from last time
+      $.confirm.returnValue = ''; // Escape must never reuse a previous confirmation.
+      const form = $.confirm.querySelector('form');
+      form.reset();
+      form.elements.name.value = CITY_NAMES[Math.floor(Math.random() * CITY_NAMES.length)];
       $.confirm.showModal();
+      form.elements.name.select();
     },
     save: () => handlers.onSave(),
     load: () => handlers.onLoad(),
     help: openHelp,
     lines: () => openLines(),
-    zombies() {
-      $.zconfirm.returnValue = '';
-      $.zconfirm.showModal();
+    disasters() {
+      $.randomDisasters.checked = handlers.getWorld().disasters.random;
+      $.disasters.showModal();
     },
   };
-  $.zombieText.textContent =
-    `${ZOMBIE.waves.length} waves walk in from the map edges, ${ZOMBIE.waveGap} days apart, and eat your buildings. ` +
-    `Ring the town with Watchtowers (key T). Survive every wave for a $${nf.format(ZOMBIE.reward)} bonus.`;
+  const zombies = {
+    id: 'zombies', name: 'Zombie outbreak',
+    text: `Survive ${ZOMBIE.waves.length} waves, ${ZOMBIE.waveGap} days apart, for ${formatMoney(ZOMBIE.reward)}. Build watchtowers (T) to guard the town.`,
+  };
+  for (const { id, name, text } of [...DISASTERS, zombies]) {
+    const start = el('button', { type: 'button', textContent: 'Start', onclick() {
+      $.disasters.close();
+      handlers.onDisaster(id);
+    } });
+    start.setAttribute('aria-label', `Start ${name}`);
+    start.dataset.disaster = id;
+    $.disasterList.append(el('div', {}, icon(id), el('div', {}, el('strong', { textContent: name }), el('p', { textContent: text })), start));
+  }
+  $.randomDisasters.onchange = () => handlers.onRandomDisasters($.randomDisasters.checked);
   $.menu.onclick = (e) => menu[e.target.dataset.a]?.();
-  $.confirm.onclose = () => $.confirm.returnValue === 'ok' && handlers.onNew();
-  $.zconfirm.onclose = () => $.zconfirm.returnValue === 'ok' && handlers.onZombies();
+  $.confirm.onclose = () => {
+    if ($.confirm.returnValue !== 'ok') return;
+    const fields = $.confirm.querySelector('form').elements;
+    handlers.onNew({ name: fields.name.value, blank: fields.start.value === 'blank', funds: Number(fields.funds.value) });
+  };
 
   const keys = (...names) => names.flatMap((name, i) => (i ? [' ', el('kbd', { textContent: name })] : [el('kbd', { textContent: name })]));
   const section = (title, rows) =>
     el('section', {}, el('h3', { textContent: title }), el('dl', {}, ...rows.flatMap(([k, text]) => [el('dt', {}, ...k), el('dd', { textContent: text })])));
   $.helpBody.append(
     section('Build', [
-      ...TOOLS.map((t) => [keys(t.key), `${t.label} - ${DRAG_HELP[t.drag]}`]),
-      [keys('Left click'), 'Build with the selected tool'],
+      ...TOOLS.filter((t) => t.key).map((t) => [keys(t.key), `${t.label} - ${DRAG_HELP[t.drag]}`]),
+      [keys('Left click'), 'Build, or inspect with no tool'],
       [keys('Right click'), 'Cancel a drag in progress'],
-      [keys('Enter'), 'Open the line being drawn'],
+      [keys('Enter'), 'Open the line, or inspect the center tile with no tool'],
       [keys('Backspace'), 'Undo the last stop'],
-      [keys('Esc'), 'Cancel a line, or put the tool away'],
+      [keys('Esc'), 'Cancel a line, put a tool away or close the tray or inspection'],
     ]),
     el(
       'div',
@@ -391,7 +355,8 @@ export function createUI(root, handlers) {
       ]),
       section('Game', [
         [keys('Space'), 'Pause / resume'],
-        [keys('V'), 'Next map view (traffic, transit, land value, pollution, services)'],
+        [keys('M'), 'Open or fold Maps'],
+        [keys('V'), 'Next map view'],
         [keys('L'), 'Transit lines'],
         [keys('G'), 'City Hall: pledges, policies and budget'],
         [keys('?'), 'Show this list'],
@@ -399,11 +364,13 @@ export function createUI(root, handlers) {
     ),
   );
 
-  const hall = createCityHall($, handlers, el, ({ tool, view }) => {
+  const hall = createCityHall(root, handlers, el, ({ tool, view }) => {
     if (!$.linesPanel.hidden) openLines(false);
-    setView(view);
+    setView(view || 'city');
     setTool(tool);
   });
+  $.cityHall.append(icon('next'));
+  $.cityHall.onclick = () => hall.open();
 
   let current = 0, progress = [];
   $.toggleWishes.prepend(icon('balloon'));
@@ -456,7 +423,9 @@ export function createUI(root, handlers) {
   // A mouse click leaves focus on the control, which would steal Space (pause) and the camera's arrow keys.
   // Keyboard activation (detail === 0) keeps focus where it is. Capture phase: the blur must happen before a
   // dialog opens, or the dialog hands focus back to its opener when it closes.
-  for (const panel of [root.querySelector('.dock'), $.linesPanel, $.toggleWishes.parentElement]) panel.addEventListener('click', (e) => e.detail && e.target.closest('button')?.blur(), true);
+  root.addEventListener('click', (e) => {
+    if (e.detail && !e.target.closest('dialog')) e.target.closest('button')?.blur();
+  }, true);
   $.tax.addEventListener('pointerup', () => $.tax.blur());
 
   window.addEventListener('keydown', (e) => {
@@ -467,28 +436,87 @@ export function createUI(root, handlers) {
     else if (draft && e.key === 'Backspace') {
       e.preventDefault();
       handlers.onRouteUndo();
-    } else if (e.key === 'Escape') setTool(null);
-    else if (e.key === '?') openHelp();
+    } else if (e.key === 'Escape') {
+      if (!$.inspector.hidden) inspector.show(null);
+      else toolbar.escape();
+    } else if (e.key === '?') openHelp();
     else if (e.key === 'g' || e.key === 'G') {
       if (!e.repeat) hall.open();
     } else if (e.key === 'v' || e.key === 'V') {
-      if (!e.repeat) setView(VIEW_BUTTONS[(VIEW_BUTTONS.findIndex(([id]) => id === view) + 1) % VIEW_BUTTONS.length][0]);
+      if (!e.repeat) map.next();
+    } else if (e.key === 'm' || e.key === 'M') {
+      if (e.repeat) return;
+      if (!$.linesPanel.hidden) {
+        openLines(false);
+        map.expand(true);
+      } else map.toggleMap();
     } else if (e.key === 'l' || e.key === 'L') openLines();
     else if (e.key === ' ') {
       if (e.repeat || e.target.closest?.('button, input')) return; // Space belongs to the focused control
       e.preventDefault();
       togglePause();
     } else {
-      const tool = TOOLS.find((t) => t.key.toLowerCase() === e.key.toLowerCase());
+      const tool = TOOLS.find((t) => t.key === e.key.toUpperCase());
       if (tool) setTool(tool.id);
     }
   });
+
+  function utility(key, need, supply) {
+    const stat = $[`${key}Stat`], tag = $[`${key}Tag`];
+    const full = need > 0 && need >= supply;
+    const fmt = Math.max(need, supply) >= 10000 ? compact : nf;
+    $[key].textContent = `${fmt.format(need)} / ${fmt.format(supply)}`;
+    stat.title = `${nf.format(need)} needed / ${nf.format(supply)} supplied`;
+    stat.classList.toggle('short', full);
+    tag.hidden = !full;
+    tag.textContent = need > supply ? 'short' : 'at limit';
+  }
 
   function update(world, speed) {
     if (changed('speed', speed)) {
       speedNow = speed;
       if (speed) lastSpeed = speed;
       speedButtons.forEach((b, i) => b.setAttribute('aria-pressed', SPEEDS[i][0] === speed));
+    }
+
+    const { r, c, i } = world.taxes;
+    const cityChanged = seen.world !== world || seen.rev !== world.rev;
+    const taxesChanged = seen.r !== r || seen.c !== c || seen.i !== i;
+    if (!cityChanged && !taxesChanged && seen.day === world.day && seen.balance === world.money &&
+        seen.pledge === world.council.active && seen.transport === world.transport && world.transportRev === world.rev &&
+        seen.name === world.name && seen.hordeState === world.horde && seen.milestone === world.milestone) {
+      map.update(world);
+      if (!$.linesPanel.hidden && !seen.lines) updateLines(world);
+      return;
+    }
+
+    if (cityChanged || seen.milestone !== world.milestone) toolbar.update(world);
+    const b = budget(world);
+    seen.world = world;
+    seen.rev = world.rev;
+    seen.pledge = world.council.active;
+    seen.transport = world.transport;
+    seen.balance = world.money;
+    seen.hordeState = world.horde;
+    seen.milestone = world.milestone;
+    map.update(world);
+    inspector.update(world);
+    hall.update(world);
+    const summary = hallSummary(world);
+    if (changed('hallTitle', summary.title)) $.cityHall.title = summary.title;
+    if (changed('summary', summary.text)) $.pledgeSummary.textContent = summary.text;
+    if (changed('urgent', summary.urgent)) {
+      $.urgent.hidden = !summary.urgent;
+      $.urgent.textContent = summary.urgent;
+      $.urgent.setAttribute('aria-label', `${summary.urgent} urgent advisors`);
+    }
+    if (changed('name', world.name)) $.cityName.textContent = $.cityName.title = world.name || 'Tiny Metropolis';
+    if (taxesChanged) {
+      Object.assign(seen, { r, c, i });
+      const mixed = r !== c || r !== i;
+      $.tax.value = mixed ? Math.round((r + c + i) / 3) : r;
+      $.taxOut.textContent = mixed ? 'Mixed' : `${r}%`;
+      $.tax.setAttribute('aria-valuetext', mixed ? `Mixed. Homes ${r}%, shops ${c}%, industry ${i}%` : `${r}%`);
     }
 
     const reached = world.milestone;
@@ -504,20 +532,11 @@ export function createUI(root, handlers) {
       $.rankBar.setAttribute('aria-valuenow', pct);
     }
 
-    if (seen.world !== world || seen.rev !== world.rev || seen.day !== world.day || seen.tax !== world.taxRate ||
-        seen.pledge !== world.council.active || seen.transport !== world.transport || world.transportRev !== world.rev) {
-      const b = budget(world);
-      seen.world = world;
-      seen.rev = world.rev;
-      seen.pledge = world.council.active;
-      seen.transport = world.transport;
-      hall.update(world);
-      if (changed('net', b.net)) {
-        $.net.textContent = daily(b.net);
-        $.net.classList.toggle('bad', b.net < 0);
-      }
-      $.money.parentElement.title = `Projected per day: taxes ${cash(b.taxes)}, fares ${cash(b.fares)} · upkeep ${cash(b.upkeep)}, vehicles ${cash(b.vehicles)}, road wear ${cash(b.wear)}, policies ${cash(b.policies)}. City Hall (G) for details.`;
+    if (changed('net', b.net)) {
+      $.net.textContent = daily(b.net);
+      $.net.classList.toggle('bad', b.net < 0);
     }
+    $.money.parentElement.title = `Projected per day: taxes ${cash(b.taxes)}, fares ${cash(b.fares)} · upkeep ${cash(b.upkeep)}, vehicles ${cash(b.vehicles)}, road wear ${cash(b.wear)}, policies ${cash(b.policies)}, loans ${cash(b.loans)}. City Hall (G) for details.`;
     if (changed('day', world.day)) $.date.textContent = dateText(world.day);
 
     const funds = Math.floor(world.money);
@@ -526,27 +545,13 @@ export function createUI(root, handlers) {
       $.money.classList.toggle('bad', funds < 0);
     }
 
-    const popChanged = changed('pop', world.population);
-    if (popChanged) $.pop.textContent = nf.format(world.population);
-    const schoolChanged = changed('school', world.schoolResidents);
-    const clinicChanged = changed('clinic', world.clinicResidents);
-    if (schoolChanged || clinicChanged || popChanged) {
-      $.served.textContent = `Residents served: School ${nf.format(world.schoolResidents)}/${$.pop.textContent} · Clinic ${nf.format(world.clinicResidents)}/${$.pop.textContent}`;
-    }
+    if (changed('pop', world.population)) $.pop.textContent = nf.format(world.population);
     if (changed('jobs', world.jobs)) $.jobs.textContent = nf.format(world.jobs);
     const happy = Math.round(world.happiness);
     if (changed('happy', happy)) $.happy.textContent = `${happy}%`;
 
-    const need = Math.round(world.powerDemand);
-    const supply = Math.round(world.powerSupply);
-    const needChanged = changed('need', need);
-    if (changed('supply', supply) || needChanged) {
-      $.power.textContent = `${nf.format(need)} / ${nf.format(supply)}`;
-      const full = need > 0 && need >= supply;
-      $.powerStat.classList.toggle('short', full);
-      $.powerTag.hidden = !full;
-      $.powerTag.textContent = need > supply ? 'short' : 'at limit';
-    }
+    utility('power', world.powerDemand, world.powerSupply);
+    utility('water', world.waterDemand, world.waterSupply);
 
     let demandChanged = false;
     ZONES.forEach(([key], i) => {
@@ -580,11 +585,6 @@ export function createUI(root, handlers) {
     }
     if (changed('riders', t.riders)) $.riders.textContent = nf.format(t.riders);
     if (!$.linesPanel.hidden) updateLines(world);
-
-    if (changed('tax', world.taxRate)) {
-      $.tax.value = world.taxRate;
-      $.taxOut.textContent = `${world.taxRate}%`;
-    }
   }
 
   function updateLines(world) {
@@ -628,10 +628,15 @@ export function createUI(root, handlers) {
     );
   }
 
-  function toast(text, type) {
+  function toast(text, type, at) {
     const kind = Object.hasOwn(TOAST_ICON, type) ? type : 'info';
-    const node = el('div', { className: `toast ${kind}` }, el('span', { className: 'ti', ariaHidden: 'true', textContent: TOAST_ICON[kind] }), el('span', { textContent: text }));
+    const node = el(at == null ? 'div' : 'button', { className: `toast ${kind}` }, el('span', { className: 'ti', ariaHidden: 'true', textContent: TOAST_ICON[kind] }), el('span', { textContent: text }));
     if (kind === 'milestone') node.firstChild.append(icon(kind));
+    if (at != null) {
+      node.title = 'Go to this location';
+      node.onclick = () => handlers.onFocus(at);
+      node.append(icon('next'));
+    }
     $.toasts.append(node);
     while ($.toasts.childElementCount > 4) $.toasts.firstElementChild.remove();
     setTimeout(
@@ -650,5 +655,6 @@ export function createUI(root, handlers) {
     $.hover.textContent = text || '';
   }
 
-  return { update, toast, receipt, setWishes, getTool: () => active, setTool, setHoverInfo, setDraft, setView, openLines, getView: () => view, cityHallOpen: () => $.council.open };
+  const timePaused = () => hall.isOpen() || $.confirm.open || $.disasters.open;
+  return { update, toast, receipt, setWishes, getTool, setTool, setHoverInfo, setDraft, setView, openLines, getView, showInspector, timePaused };
 }

@@ -6,10 +6,11 @@
 // a ring through the neighbourhoods. Everything within road reach is zoned; pockets the streets do not
 // reach become parks or stay green.
 
-import { SIZE, N, idx, inBounds, isZone, TERRAIN, KIND, ROADF, TOOL_BY_ID as T, ECON } from './constants.js';
+import { SIZE, N, idx, inBounds, isZone, TERRAIN, KIND, ROADF, TOOL_BY_ID as T, ECON, DISASTER, DAYS_PER_MONTH } from './constants.js';
 import { createWorld, applyTool, rand } from './world.js';
 import { tick, refreshTransport } from './sim.js';
-import { addLine } from './transport.js';
+import { addLine, DX, DY } from './transport.js';
+import { beside } from './wishes.js';
 
 const MID = SIZE / 2, R = 16; // rough town radius in tiles
 const GROW_DAYS = 1200; // long enough for most blocks to reach their top level
@@ -20,7 +21,7 @@ const RAIL_OFF = 3; // tiles between the railway and the avenue it runs beside
 const RAIL_LEN = R + 5; // the track runs this far either way from the town centre
 const STATIONS = [-0.8, -0.3, 0.25, 0.75]; // where the stations go, as a share of RAIL_LEN along the track
 const RING = 0.55; // the ring bus runs at this share of the town radius
-const DX = [0, 1, 0, -1], DY = [-1, 0, 1, 0];
+const WATER = 900; // minimum connected water supply
 
 export function createCity(seed) {
   const w = createWorld(seed);
@@ -144,7 +145,7 @@ export function createCity(seed) {
 
   // Zones on every lot within road reach: shops downtown (a little off the centre), industry towards one side.
   const du = MID + pick(7) - 3, dv = MID + pick(7) - 3;
-  const ind = [];
+  const lots = [];
   for (let y = 0; y < SIZE; y++)
     for (let x = 0; x < SIZE; x++) {
       const i = idx(x, y);
@@ -155,28 +156,60 @@ export function createCity(seed) {
       }
       const jitter = 2 * rand(w);
       const tool = out(x, y) + jitter > R * 0.55 ? T.ind : Math.hypot(x - du, y - dv) < 5 + jitter ? T.com : rand(w) < 0.04 ? T.park : rand(w) < 0.05 ? T.com : T.res;
-      if (applyTool(w, tool, x, y) && tool === T.ind) ind.push(i);
+      if (applyTool(w, tool, x, y) && isZone(tool.kind)) lots.push(i);
     }
   // coal plants on the outermost industry lots, spaced apart, each right beside a road: a lot that only
   // reaches its road diagonally could leave the plant cut off from the grid with its power wasted
-  ind.sort((a, b) => out(b % SIZE, (b / SIZE) | 0) - out(a % SIZE, (a / SIZE) | 0));
-  const plants = [];
-  for (const i of ind) {
+  const build = (i, tool) => {
     const x = i % SIZE, y = (i / SIZE) | 0;
-    if (plants.length >= PLANTS || plants.some(([px, py]) => Math.abs(px - x) + Math.abs(py - y) < 5)) continue;
-    if (!DX.some((dx, d) => inBounds(x + dx, y + DY[d]) && w.kind[idx(x + dx, y + DY[d])] === KIND.ROAD)) continue;
-    applyTool(w, T.bulldoze, x, y);
-    if (applyTool(w, T.coal, x, y)) plants.push([x, y]);
+    if (isZone(w.kind[i])) applyTool(w, T.bulldoze, x, y);
+    applyTool(w, tool, x, y);
+  };
+  // When water cuts the industrial quarter short, use the next lots inland.
+  const priority = (i) => (w.kind[i] === KIND.IND ? SIZE : 0) + out(i % SIZE, (i / SIZE) | 0);
+  lots.sort((a, b) => priority(b) - priority(a));
+  const plants = [];
+  for (const i of lots) {
+    if (plants.length >= PLANTS) break;
+    const x = i % SIZE, y = (i / SIZE) | 0;
+    if (plants.some(([px, py]) => Math.abs(px - x) + Math.abs(py - y) < 5) || !beside(w.kind, i, KIND.ROAD)) continue;
+    build(i, T.coal);
+    plants.push([x, y]);
   }
 
+  const radius = (i) => (i % SIZE - MID) ** 2 + (((i / SIZE) | 0) - MID) ** 2;
+  lots.sort((a, b) => radius(a) - radius(b));
+  const connected = (i) => isZone(w.kind[i]) && w.powered[i];
+  for (const tool of [T.police, T.fire]) build(lots.find((i) => connected(i) && beside(w.kind, i, KIND.ROAD)), tool);
+
+  // Prefer zoned shoreline, then unused banks next to the grid. Inland towns get towers on the outskirts.
+  for (const i of lots) {
+    if (w.waterSupply >= WATER) break;
+    if (connected(i) && beside(w.terrain, i, TERRAIN.WATER)) build(i, T.pump);
+  }
+  for (let i = 0; i < N && w.waterSupply < WATER; i++) {
+    if (w.kind[i] === KIND.NONE && w.terrain[i] !== TERRAIN.WATER && beside(w.terrain, i, TERRAIN.WATER) && beside(w.powered, i, 1)) build(i, T.pump);
+  }
+  for (let j = lots.length - 1; j >= 0 && w.waterSupply < WATER; j--) if (connected(lots[j])) build(lots[j], T.watertower);
+
+  w.disasters.random = false;
   for (let d = 0; d < GROW_DAYS; d++) tick(w, { transport: d >= GROW_DAYS - TRAFFIC_DAYS });
   // a bus every 12 to 15 minutes, a train every 5 or so
   for (const line of w.lines) line.vehicles = line.mode === 'train' ? 2 : Math.min(3, Math.max(2, Math.round(line.loop / 30)));
+  // At exactly full capacity even a zero-load pump at the far end can go dark.
+  const grid = w.powerGrid[centre];
+  if (!w.powerSpare[grid]) {
+    const site = w.kind.findIndex((k, i) => k === KIND.NONE && w.terrain[i] !== TERRAIN.WATER && beside(w.powerGrid, i, grid));
+    build(site, T.wind);
+  }
   // a lot that reaches a road only diagonally may touch nothing that carries power: clear it rather than show an outage
   for (let i = 0; i < N; i++) if (isZone(w.kind[i]) && !w.powered[i]) applyTool(w, T.bulldoze, i % SIZE, (i / SIZE) | 0);
   w.day = 0;
   w.money = ECON.startMoney;
-  w.alerts = { power: 30, money: 30, lines: 30, traffic: 30 }; // a month to look around before the first warning; milestone bonuses go with the money
+  w.history.length = w.loans.length = w.fires.length = 0;
+  w.storm = null;
+  w.disasters = { random: true, safe: DISASTER.quietDays };
+  for (const topic in w.alerts) w.alerts[topic] = DAYS_PER_MONTH; // a month to look around before the first warning
   refreshTransport(w);
   return w;
 }

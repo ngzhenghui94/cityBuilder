@@ -3,15 +3,37 @@
 // buildings, ground and vehicles all take their tile's colour. Lines are drawn as floating ribbons in their
 // colour with a pin at every stop, and the route being drawn with the line tool the same way, in white.
 import * as THREE from 'three';
-import { SIZE, N, KIND, TERRAIN, TRANSIT, SERVICE_COLORS } from '../sim/constants.js';
+import { SIZE, N, KIND, TERRAIN, TRANSIT, SERVICE, SERVICE_COLORS, CIVIC, ECON, isZone } from '../sim/constants.js';
 import { load } from '../sim/transport.js';
 
-export const VIEWS = ['city', 'traffic', 'transit', 'land', 'pollution', 'services'];
+export const VIEW_LEGENDS = {
+  city: [],
+  traffic: [['Free', '#4caf50'], ['Busy', '#e5c13b'], ['Slow', '#ee8a2f'], ['Jammed', '#d83c2f']],
+  transit: [['Walk to bus', '#e2a63b'], ['Walk to train', '#3f7fc0']],
+  land: [['Low', '#c23b2f'], ['Average', '#e8d25a'], ['High', '#2f8f4e']],
+  pollution: [['Clean', '#e9e4d4'], ['Moderate', '#c9a86a'], ['Heavy', '#4a2f3a']],
+  services: ['Neither', 'School only', 'Clinic only', 'Both'].map((label, i) => [label, SERVICE_COLORS[i]]),
+  power: [['Powered', '#28975c'], ['No power', '#d53938'], ['Plant', '#ffc338'], ['Grid road', '#a1df93']],
+  water: [['Watered', '#317bc4'], ['Dry', '#d53938'], ['Water source', '#35e5f0']],
+  crime: [['Calm', '#329c76'], ['Moderate', '#ecd25d'], ['High', '#e97a31'], ['Severe', '#b62343'], ['Police', '#3450be']],
+  fire: [['Covered', '#339769'], ['Uncovered', '#e8b247'], ['High risk', '#be3041'], ['Burning', '#ff650e'], ['Fire station', '#7845be']],
+};
+export const VIEWS = Object.keys(VIEW_LEGENDS);
 const RIBBON_Y = 0.26, PIN_Y = 0.75, MAX_SEGS = 4096, MAX_PINS = 512;
 
 const rgb = (hex) => [(hex >> 16) & 255, (hex >> 8) & 255, hex & 255];
 const MUTE = [214, 210, 200]; // everything a view is not about
-const LOADS = [[0.5, rgb(0x4caf50)], [0.85, rgb(0xe5c13b)], [1.2, rgb(0xee8a2f)], [Infinity, rgb(0xd83c2f)]];
+const MUTE_ALPHA = 0.55;
+const NIGHT_KEYS = new Set(['services', 'power', 'water', 'crime', 'fire']);
+const palette = (view) => VIEW_LEGENDS[view].map(([, css]) => rgb(parseInt(css.slice(1), 16)));
+const LOADS = palette('traffic'), SERVICES = palette('services');
+const [AMBER, BLUE] = palette('transit');
+const [LOW, AVERAGE, HIGH] = palette('land');
+const [CLEAN, MODERATE, HEAVY] = palette('pollution');
+const [POWERED, OUTAGE, PLANT, GRID] = palette('power');
+const [WATERED, DRY, SOURCE] = palette('water');
+const [CALM, UNEASY, UNSAFE, SEVERE, POLICE] = palette('crime');
+const [COVERED, UNCOVERED, RISK, BURNING, STATION] = palette('fire');
 const lerp3 = (a, b, t) => a.map((v, k) => Math.round(v + (b[k] - v) * t));
 // colour at v along [[value, rgb], ...]
 function ramp(stops, v) {
@@ -19,13 +41,12 @@ function ramp(stops, v) {
     if (v <= stops[k][0]) return lerp3(stops[k - 1][1], stops[k][1], (v - stops[k - 1][0]) / (stops[k][0] - stops[k - 1][0]));
   return stops[stops.length - 1][1];
 }
-const LAND = [[0, rgb(0xc23b2f)], [70, rgb(0xe58f3a)], [100, rgb(0xe8d25a)], [140, rgb(0x7fbf4d)], [190, rgb(0x2f8f4e)]];
-const SMOG = [[0, rgb(0xe9e4d4)], [30, rgb(0xc9a86a)], [80, rgb(0x8a5a3a)], [160, rgb(0x4a2f3a)]];
+const LAND = [[0, LOW], [70, rgb(0xe58f3a)], [100, AVERAGE], [140, rgb(0x7fbf4d)], [190, HIGH]];
+const SMOG = [[0, CLEAN], [30, MODERATE], [80, rgb(0x8a5a3a)], [160, HEAVY]];
+const CRIME = [[0, CALM], [20, UNEASY], [41, UNSAFE], [85, SEVERE]];
 // colour per byte value, so a repaint allocates nothing
 const lut = (stops) => Array.from({ length: 256 }, (_, v) => ramp(stops, v));
-const LAND_LUT = lut(LAND), SMOG_LUT = lut(SMOG);
-const BLUE = rgb(0x3f7fc0), AMBER = rgb(0xe2a63b);
-const SERVICES = SERVICE_COLORS.map((hex) => rgb(parseInt(hex.slice(1), 16)));
+const LAND_LUT = lut(LAND), SMOG_LUT = lut(SMOG), CRIME_LUT = lut(CRIME);
 
 function ribbonMesh(scene, max, geo, opacity = 1) {
   const mesh = new THREE.InstancedMesh(geo, new THREE.MeshBasicMaterial({ toneMapped: false, fog: false, transparent: opacity < 1, opacity }), max);
@@ -71,7 +92,7 @@ export function createOverlay(scene) {
             diffuseColor.rgb = mix(diffuseColor.rgb, ov.rgb, ov.a);
           }`,
         )
-        // Keep the service key readable in moonlight without brightening unrelated tiles.
+        // Keep highlighted tiles readable in moonlight without brightening unrelated tiles.
         .replace(
           '#include <tonemapping_fragment>',
           `#include <tonemapping_fragment>
@@ -91,12 +112,12 @@ export function createOverlay(scene) {
   function paint(world) {
     const { kind, terrain, landValue, pollution, cover } = world;
     for (let i = 0; i < N; i++) {
-      let c = MUTE, a = 0.55;
-      const water = terrain[i] === TERRAIN.WATER, road = kind[i] === KIND.ROAD;
+      let c = MUTE, a = MUTE_ALPHA;
+      const k = kind[i], water = terrain[i] === TERRAIN.WATER, road = k === KIND.ROAD;
       if (view === 'traffic') {
         if (road && world.traffic[i]) {
           const r = load(world, i);
-          c = LOADS[r < 0.5 ? 0 : r < 0.85 ? 1 : r < 1.2 ? 2 : 3][1];
+          c = LOADS[r < 0.5 ? 0 : r < 0.85 ? 1 : r < 1.2 ? 2 : 3];
           a = 0.85;
         }
       } else if (view === 'transit') {
@@ -107,14 +128,40 @@ export function createOverlay(scene) {
       } else if (view === 'pollution') {
         if (!water) (c = SMOG_LUT[pollution[i]]), (a = pollution[i] > 3 ? 0.65 : 0.5);
       } else if (view === 'services') {
-        if (kind[i] === KIND.RES) (c = SERVICES[world.services[i]]), (a = 0.9);
-        else if (kind[i] === KIND.SCHOOL || kind[i] === KIND.CLINIC) (c = SERVICES[kind[i] === KIND.SCHOOL ? 1 : 2]), (a = 0.65);
+        if (k === KIND.RES) (c = SERVICES[world.services[i] & 3]), (a = 0.9);
+        else if (k === KIND.SCHOOL || k === KIND.CLINIC) (c = SERVICES[SERVICE[k].bit]), (a = 0.65);
+      } else if (k !== KIND.NONE && k !== KIND.HIGHWAY) {
+        const rubble = k === KIND.RUBBLE; // carries the mains, but nothing stands there
+        if (view === 'power') {
+          if (ECON.power[k]) c = PLANT;
+          else if (road || rubble) c = world.powerGrid[i] ? GRID : MUTE;
+          else if (world.powered[i]) c = POWERED;
+          else if (isZone(k) || CIVIC.has(k) || k === KIND.PUMP) c = OUTAGE; // parks and rails do fine in the dark
+        } else if (view === 'water') {
+          if (ECON.water[k]) c = SOURCE;
+          else if (world.watered[i]) c = WATERED;
+          else if (isZone(k) && world.level[i] > 1) c = DRY;
+        } else if (!rubble && (!isZone(k) || world.level[i])) {
+          if (view === 'crime') c = k === KIND.POLICE ? POLICE : CRIME_LUT[world.crime[i]];
+          else if (k === KIND.FIRE) c = STATION;
+          else if (world.services[i] & SERVICE[KIND.FIRE].bit) c = COVERED;
+          else c = k === KIND.IND || k === KIND.COAL ? RISK : UNCOVERED;
+        }
+        if (c !== MUTE) a = 0.9;
       }
       const o = i * 4;
       data[o] = c[0];
       data[o + 1] = c[1];
       data[o + 2] = c[2];
       data[o + 3] = a * 255;
+    }
+    // Forest fires have no building; burning overrides every coverage colour.
+    if (view === 'fire') {
+      for (let n = 0; n < world.fires.length; n++) {
+        const o = world.fires[n].i * 4;
+        data.set(BURNING, o);
+        data[o + 3] = 255;
+      }
     }
     tex.needsUpdate = true;
   }
@@ -163,13 +210,14 @@ export function createOverlay(scene) {
 
   return {
     patch,
+    data, muteAlpha: Math.floor(MUTE_ALPHA * 255), burning: BURNING,
     get view() {
       return view;
     },
     /** Re-tint for view `v` ('city' clears it) and show or hide line ribbons (shown in the transit view or when asked). */
     set(world, v, showLines, highlight = null) {
       view = VIEWS.includes(v) ? v : 'city';
-      uniforms.uOverlayOn.value = view === 'city' ? 0 : view === 'services' ? 2 : 1;
+      uniforms.uOverlayOn.value = view === 'city' ? 0 : NIGHT_KEYS.has(view) ? 2 : 1;
       if (view !== 'city') paint(world);
       shownLines = showLines || view === 'transit';
       const paths = shownLines

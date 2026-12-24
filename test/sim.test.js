@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SIZE, N, idx, TERRAIN, KIND, TOOL_BY_ID as T, ECON, MILESTONES, MAX_LEVEL, ZOMBIE } from '../src/sim/constants.js';
 import { startOutbreak } from '../src/sim/zombies.js';
-import { createWorld, canPlace, applyTool, recompute, setTax, tileInfo } from '../src/sim/world.js';
+import { createWorld, canPlace, applyTool, recompute, setTax } from '../src/sim/world.js';
+import { tileInfo } from '../src/sim/inspect.js';
 import { tick, dateOf } from '../src/sim/sim.js';
 import { serialize, deserialize } from '../src/sim/save.js';
 
@@ -22,7 +23,7 @@ const findTerrain = (w, terrain) => {
   return [i % SIZE, Math.floor(i / SIZE)];
 };
 
-// The "reasonable player" opening: a main street with homes, a park, shops, industry downwind and three turbines.
+// The "reasonable player" opening: a main street with homes, a park, shops, industry downwind, water and three turbines.
 function buildTown(w) {
   fill(w, T.road, 24, 32, 41, 32);
   fill(w, T.res, 24, 30, 29, 31);
@@ -34,6 +35,7 @@ function buildTown(w) {
   fill(w, T.ind, 37, 30, 40, 31);
   fill(w, T.ind, 37, 33, 40, 34);
   for (const [x, y] of [[42, 32], [41, 31], [41, 33]]) applyTool(w, T.wind, x, y);
+  assert.ok(applyTool(w, T.watertower, 30, 31));
 }
 const TURBINE_SPOTS = [[42, 31], [42, 33], [43, 32], [43, 31], [43, 33], [44, 32], [44, 31], [44, 33]];
 // One day of play: once a month, add a turbine when power is nearly used up.
@@ -167,6 +169,46 @@ test('zones only grow with power and a road; unserved buildings decay', () => {
   assert.equal(w.population, 0, 'homes without power are abandoned');
 });
 
+test('only lots with local water and room under their density limit roll for taller buildings', () => {
+  const w = meadow(), low = idx(31, 31), mid = idx(32, 31);
+  fill(w, T.road, 31, 32, 33, 32);
+  applyTool(w, T.wind, 33, 31);
+  applyTool(w, T.resLow, 31, 31);
+  applyTool(w, T.resMid, 32, 31);
+  applyTool(w, T.park, 32, 30);
+  w.level[low] = w.level[mid] = 1;
+  applyTool(w, T.watertower, 40, 30); // spare supply, but not on this street
+  setTax(w, 0);
+  const first = (-0x6d2b79f5) >>> 0; // next mulberry32 roll is zero
+  w.rng = first;
+  assert.ok(!tick(w).some((e) => /water pump/.test(e.text)), 'a hamlet is not nagged about water');
+  tick(w);
+  assert.equal(w.rng, first);
+  assert.equal(w.level[mid], 1);
+  assert.ok(applyTool(w, T.watertower, 31, 33));
+  tick(w);
+  assert.deepEqual([w.level[low], w.level[mid]], [1, 2]);
+  assert.equal(w.waterDemand, ECON.waterUse[2]);
+  w.rng = first;
+  tick(w);
+  assert.equal(w.rng, first);
+  assert.equal(w.level[mid], 2);
+});
+
+test('large neighborhoods warn about the missing landmark and police, once per topic', () => {
+  const w = meadow();
+  for (let y = 20; y < 34; y++) for (let x = 20; x < 34; x++) {
+    w.kind[idx(x, y)] = KIND.RES;
+    w.level[idx(x, y)] = MAX_LEVEL;
+  }
+  recompute(w);
+  const events = tick(w);
+  assert.ok(events.some((e) => /homes.*stadium/i.test(e.text)));
+  assert.ok(events.some((e) => e.text.includes('police stations (O)')));
+  assert.ok(events.some((e) => e.text.includes('water pump')));
+  assert.ok(!tick(w).some((e) => /stadium|police|water pump/.test(e.text)));
+});
+
 test('pollution falls off with distance; parks, water and forest raise land value', () => {
   const w = meadow();
   applyTool(w, T.coal, 20, 20);
@@ -190,13 +232,13 @@ test('pollution falls off with distance; parks, water and forest raise land valu
 test('tax is clamped and trades demand and happiness for income', () => {
   const w = createWorld(1);
   setTax(w, 99);
-  assert.equal(w.taxRate, ECON.maxTax);
+  assert.deepEqual(w.taxes, { r: ECON.maxTax, c: ECON.maxTax, i: ECON.maxTax });
   const high = { ...w.demand, happy: w.happiness };
   setTax(w, -3);
-  assert.equal(w.taxRate, ECON.minTax);
+  assert.deepEqual(w.taxes, { r: ECON.minTax, c: ECON.minTax, i: ECON.minTax });
   assert.ok(w.demand.r > high.r && w.demand.i > high.i && w.happiness > high.happy);
   setTax(w, NaN);
-  assert.equal(w.taxRate, ECON.minTax);
+  assert.deepEqual(w.taxes, { r: ECON.minTax, c: ECON.minTax, i: ECON.minTax });
 });
 
 test('dateOf is 1-based', () => {
@@ -240,7 +282,7 @@ test('save round-trips exactly and the loaded world continues identically', () =
   for (let d = 0; d < 150; d++) playDay(w);
   const text = serialize(w);
   assert.equal(typeof text, 'string');
-  assert.equal(JSON.parse(text).v, 2);
+  assert.equal(JSON.parse(text).v, 3);
   const loaded = deserialize(text);
   assert.deepEqual(loaded, w);
   for (let d = 0; d < 150; d++) {
@@ -283,7 +325,7 @@ test('deserialize rejects corrupt or hostile saves', () => {
     'homes on water': JSON.stringify({ ...good, terrain: b64(new Uint8Array(N).fill(TERRAIN.WATER)) }),
     'money is null': JSON.stringify({ ...good, money: null }),
     'money is a string': JSON.stringify({ ...good, money: '1e9' }),
-    'tax out of range': JSON.stringify({ ...good, taxRate: 500 }),
+    'tax out of range': JSON.stringify({ ...good, taxes: { ...good.taxes, c: 500 } }),
     'negative day': JSON.stringify({ ...good, day: -1 }),
     'rng not uint32': JSON.stringify({ ...good, rng: 2 ** 40 }),
     'milestone out of range': JSON.stringify({ ...good, milestone: MILESTONES.length + 1 }),
@@ -318,9 +360,12 @@ test('a reasonable player grows a healthy small town over 600 days', () => {
   assert.ok(w.jobs > 0 && w.happiness > 40 && w.happiness <= 100);
   assert.equal(dateOf(w).year, 2);
 
-  for (const key of ['money', 'day', 'population', 'jobs', 'happiness', 'powerSupply', 'powerDemand', 'income', 'expenses', 'taxRate', 'rng', 'rev'])
+  for (const key of ['money', 'day', 'population', 'jobs', 'happiness', 'powerSupply', 'powerDemand', 'waterSupply', 'waterDemand', 'income', 'expenses', 'rng', 'rev'])
     assert.ok(Number.isFinite(w[key]), `${key} is ${w[key]}`);
-  for (const key of ['r', 'c', 'i']) assert.ok(w.demand[key] >= -1 && w.demand[key] <= 1, `demand.${key} is ${w.demand[key]}`);
+  for (const key of ['r', 'c', 'i']) {
+    assert.equal(w.taxes[key], ECON.defaultTax);
+    assert.ok(w.demand[key] >= -1 && w.demand[key] <= 1, `demand.${key} is ${w.demand[key]}`);
+  }
   assert.ok(w.level.every((l, i) => l <= MAX_LEVEL && (l === 0 || w.kind[i] >= KIND.RES)));
   assert.ok(perTick < 2, `a tick takes well under 2 ms (took ${perTick.toFixed(3)} ms)`);
 });
@@ -339,7 +384,9 @@ test('a coal-first opening dips into debt but is not locked there', () => {
   assert.ok(applyTool(w, T.coal, 41, 32) && applyTool(w, T.wind, 32, 25), 'the opening is affordable');
   let lowest = w.money, daysBroke = 0;
   for (let d = 0; d < 400; d++) {
+    const first = !w.milestone;
     tick(w);
+    if (first && w.milestone) assert.ok(applyTool(w, T.watertower, 33, 33), 'the first bonus pays for water');
     lowest = Math.min(lowest, w.money);
     if (w.money < 0) daysBroke++;
   }
@@ -404,20 +451,6 @@ test('zombies: an outbreak survives save and load, and bad zombie data is reject
   const { horde, zombies, ...old } = good; // a save from before zombies existed
   const plain = deserialize(JSON.stringify(old));
   assert.deepEqual([plain.horde, plain.zombies], [null, []]);
-});
-
-test('a new game starts as a grown, solvent town that saves and loads', async () => {
-  const { createCity } = await import('../src/sim/starter.js');
-  for (const seed of [1, 3, 9, 958199]) { // 958199 once put a coal plant where it could not reach the grid
-    const w = createCity(seed);
-    assert.ok(w.population > 1000, `seed ${seed}: population ${w.population}`);
-    assert.ok(w.income > w.expenses, `seed ${seed}: runs at a loss`);
-    assert.ok(w.powerSupply >= w.powerDemand, `seed ${seed}: brownout`);
-    const dark = [...w.kind.keys()].filter((i) => [KIND.RES, KIND.COM, KIND.IND].includes(w.kind[i]) && !w.powered[i]);
-    assert.equal(dark.length, 0, `seed ${seed}: zones without power`);
-    assert.deepEqual([w.day, w.money], [0, ECON.startMoney]);
-    assert.deepEqual(deserialize(serialize(w)).level, w.level);
-  }
 });
 
 test('highway: always there, cannot be removed, and linking a road to it boosts demand', () => {

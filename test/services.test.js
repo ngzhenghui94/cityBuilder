@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SIZE, idx, TERRAIN, KIND, TOOL_BY_ID as T, ECON } from '../src/sim/constants.js';
-import { createWorld, applyTool, recompute, tileInfo } from '../src/sim/world.js';
+import { createWorld, applyTool, recompute } from '../src/sim/world.js';
+import { tileInfo } from '../src/sim/inspect.js';
 import { tick } from '../src/sim/sim.js';
 import { serialize, deserialize } from '../src/sim/save.js';
 
@@ -53,7 +54,7 @@ test('clinic happiness follows the share of residents served, not lots or clinic
   recompute(w);
   assert.equal(w.clinicResidents, ECON.housing[2]);
   const bonus = Math.round(12 * ECON.housing[2] / w.population);
-  assert.equal(w.happiness, base + bonus);
+  assert.equal(w.happiness, base + bonus - 6); // one of the two buildings needs mains water
   applyTool(w, T.bulldoze, 40, 29);
   const full = w.happiness;
   applyTool(w, T.bulldoze, 29, 30);

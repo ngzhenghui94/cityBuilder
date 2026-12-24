@@ -48,8 +48,9 @@ async function startPreview() {
 function pageState() {
   const w = window.__game.world;
   let tiles = 0;
-  for (let i = 0; i < w.kind.length; i++) tiles = (tiles * 31 + w.kind[i] * 8 + w.level[i]) >>> 0;
-  return { day: w.day, population: w.population, money: w.money, seed: w.seed, tiles, council: w.council, lines: JSON.stringify(w.lines.map((l) => [l.id, l.mode, l.stops, l.vehicles])) };
+  for (let i = 0; i < w.kind.length; i++) tiles = (tiles * 31 + w.kind[i] * 64 + w.level[i] * 4 + w.density[i]) >>> 0;
+  const { name, taxes, funding, loans, history, fires, storm, disasters } = w;
+  return { day: w.day, population: w.population, money: w.money, seed: w.seed, tiles, council: w.council, name, taxes, funding, loans, history, fires, storm, disasters, lines: JSON.stringify(w.lines.map((l) => [l.id, l.mode, l.stops, l.vehicles])) };
 }
 
 // Screen position of the centre of tile (x, y), for clicking it with the mouse.
@@ -90,6 +91,7 @@ function pageBuildTown(roadsToClear) {
   };
   g.setSpeed(0);
   for (const [x, y] of roadsToClear) put('bulldoze', x, y); // the roads the mouse test drew
+  w.money += 3000; // the starting funds do not cover water, police and fire as well
 
   for (let k = 27; k <= 36; k++) put('road', k, 31);
   for (let k = 27; k <= 36; k++) if (k !== 31) put('road', 31, k);
@@ -101,6 +103,9 @@ function pageBuildTown(roadsToClear) {
   put('wind', 33, 34);
   put('coal', 36, 34);
   put('park', 27, 28);
+  put('watertower', 34, 34);
+  put('police', 29, 34);
+  put('fire', 32, 34);
 
   // Bridge: the first west-east run of 1..5 water tiles with land on both ends.
   let bridge = 0;
@@ -167,7 +172,8 @@ async function play(browser, url) {
   // 1) Real UI: pick the Road tool with the mouse and drag across the middle of the map.
   const before = await page.evaluate(pageState);
   assert.equal(before.population, 0, 'a cleared browser must start a new city');
-  await page.click('.tools button:first-child');
+  await page.click('[data-group="Transport"]');
+  await page.click('[data-tool="road"]');
   assert.equal(await page.evaluate(() => window.__game.ui.getTool()?.id), 'road', 'clicking the Road button selects the road tool');
   await page.mouse.move(640, 400);
   await page.mouse.down();
@@ -204,7 +210,7 @@ async function play(browser, url) {
   // 2b) Transport through the real UI: pick the Bus line tool by key, click two stops, Enter opens the line.
   await page.evaluate(() => {
     window.__game.setSpeed(0);
-    window.__game.world.money += 5000;
+    window.__game.world.money = 20000; // a hamlet with police and fire stations runs at a loss
   });
   await page.keyboard.press('5');
   assert.equal(await page.evaluate(() => window.__game.ui.getTool()?.id), 'bus', 'key 5 picks the bus line tool');
@@ -228,15 +234,16 @@ async function play(browser, url) {
   assert.ok(transit.ok, 'every line can reach its stops');
   assert.ok(transit.t.cars > 0 && transit.t.commute > 0, `commuters drive: ${JSON.stringify(transit.t)}`);
   console.log(`  transport: ${JSON.stringify(transit.t)}`);
-  for (const [k, view] of [[2, 'traffic'], [3, 'transit']]) {
-    await page.click(`.views button:nth-child(${k})`);
+  await page.keyboard.press('l'); // the lines panel gives its place back to the map panel
+  for (const view of ['power', 'water', 'crime', 'fire', 'traffic', 'transit']) {
+    await page.click(`[data-view="${view}"]`);
     assert.equal(await page.evaluate(() => window.__game.renderer.view), view, `the ${view} view button switches the map view`);
   }
   mkdirSync(SHOTS, { recursive: true });
   await page.evaluate(() => window.__game.setSpeed(1));
   await sleep(1200);
   await page.screenshot({ path: `${SHOTS}/smoke-transit.png` });
-  await page.click('.views button:nth-child(1)');
+  await page.click('[data-view="city"]');
 
   // 3) Pictures: day, then night.
   await page.evaluate(() => {
@@ -261,6 +268,34 @@ async function play(browser, url) {
   await sleep(150); // the HUD catches up on the next frame
   assert.equal(await page.evaluate(() => document.querySelector('.speed button').getAttribute('aria-pressed')), 'true', 'Space should pause the game');
 
+  // Clicking a building without a tool explains it.
+  await page.keyboard.press('Escape');
+  await page.mouse.click(...(await page.evaluate(pageTileScreen, [29, 34])));
+  await page.waitForSelector('[data-k="inspector"]:not([hidden])', { timeout: 3000 });
+  assert.match(await page.$eval('[data-k="inspector"]', (n) => n.textContent), /Police/, 'a click with no tool opens the inspector for that building');
+  await page.keyboard.press('Escape');
+
+  // Budget, loans, advisors and graphs, all while time stands still.
+  await page.keyboard.press('g');
+  await page.click('[data-page="budget"]');
+  const before2 = await page.evaluate(pageState);
+  await page.focus('[data-tax="c"]');
+  await page.keyboard.press('ArrowRight');
+  await page.focus('[data-funding="police"]');
+  await page.keyboard.press('ArrowRight');
+  await page.click('[data-loan="take"]');
+  const budgeted = await page.evaluate(pageState);
+  assert.deepEqual([budgeted.taxes.c, budgeted.taxes.r], [before2.taxes.c + 1, before2.taxes.r], 'a shop tax slider moves only the shop tax');
+  assert.equal(budgeted.funding.police, before2.funding.police + 10, 'a department slider changes its funding');
+  assert.ok(budgeted.loans.length === 1 && budgeted.money > before2.money, 'a loan pays out at once');
+  assert.equal(budgeted.day, before2.day, 'City Hall stops the clock');
+  await page.click('[data-page="advisors"]');
+  assert.equal(await page.$$eval('.advisor', (all) => all.length), 7, 'seven advisors report');
+  await page.click('[data-page="graphs"]');
+  await page.click('[data-metric="money"]');
+  assert.ok(await page.$eval('.plot polyline', (line) => line.getAttribute('points').trim().split(' ').length > 5), 'a year of play draws a graph');
+  await page.click('[data-k="hallClose"]');
+
   // City Hall stays available when wishes are folded. Both decisions must survive both save paths.
   await page.click('[data-k="toggleWishes"]');
   await page.click('[data-k="cityHall"]');
@@ -271,7 +306,7 @@ async function play(browser, url) {
   await page.click('.usePlan');
   assert.ok(await page.evaluate(() => window.__game.ui.getTool()), 'a pledge should take you to its build tool');
   await page.keyboard.press('g');
-  await page.click('[data-k="policies"]');
+  await page.click('[data-page="policies"]');
   await page.click('[data-policy="housing"]');
   assert.equal(await page.$eval('[data-policy="enterprise"]', (button) => button.disabled), true, 'the first policy fills the only slot');
   await page.keyboard.press('Escape');
@@ -289,12 +324,16 @@ async function play(browser, url) {
 
   // 5) New city (through its confirm dialog) gives fresh land; Load brings the saved city back.
   await page.click('[data-a="new"]');
-  await page.click('dialog[open] .danger');
+  await page.click('[name="start"][value="blank"]');
+  await page.$eval('[name="name"]', (field) => (field.value = ''));
+  await page.type('[name="name"]', 'Smoke Harbor');
+  await page.click('[data-k="confirm"] [value="ok"]');
   // the dialog reports its answer in a later task, so wait for the swap instead of reading straight away
   await page.waitForFunction((seed) => window.__game.world.seed !== seed, { timeout: 3000 }, saved.seed).catch(() => {});
   const fresh = await page.evaluate(pageState);
   assert.ok(fresh.day === 0 && fresh.population === 0 && fresh.seed !== saved.seed, `New city should start over on a new map: ${JSON.stringify(fresh)}`);
   assert.ok(!fresh.council.active && !fresh.council.policies.length, 'a new city starts without council commitments');
+  assert.equal(fresh.name, 'Smoke Harbor', 'the new city carries the chosen name');
   await sleep(300); // draw the empty map
   await page.click('[data-a="load"]');
   assert.deepEqual(await page.evaluate(pageState), saved, 'Load should bring back the saved city');
@@ -305,10 +344,26 @@ async function play(browser, url) {
   await page.click('[data-withdraw="confirm"]');
   const withdrawn = await page.evaluate(pageState);
   assert.ok(!withdrawn.council.active && withdrawn.money === saved.money, 'withdrawing forfeits the bond without charging twice');
-  await page.click('[data-k="policies"]');
+  await page.click('[data-page="policies"]');
   await page.click('[data-policy="housing"]');
   assert.deepEqual((await page.evaluate(pageState)).council.policies, [], 'repealing the saved policy frees the slot');
   await page.click('[data-k="hallClose"]');
+
+  // 6) A disaster from the menu strikes, plays out and ends, and the page keeps drawing.
+  await page.click('[data-a="disasters"]');
+  await page.click('[data-disaster="tornado"]');
+  assert.equal(await page.evaluate(() => window.__game.world.storm?.id), 'tornado', 'the disasters menu starts a tornado');
+  await page.evaluate(() => window.__game.setSpeed(4));
+  await sleep(1500);
+  await page.screenshot({ path: `${SHOTS}/smoke-tornado.png` });
+  const passed = await page.evaluate(() => {
+    const g = window.__game;
+    g.setSpeed(0);
+    for (let d = 0; d < 60; d++) g.tick(g.world);
+    return { storm: g.world.storm, money: g.world.money };
+  });
+  assert.ok(passed.storm === null && Number.isFinite(passed.money), 'the tornado ends and the city goes on');
+  await sleep(200);
 
   assert.deepEqual(problems, [], 'the page must not log errors or fail requests');
 }

@@ -110,7 +110,10 @@ export function manager(opts = {}) {
     },
     act(w) {
       if (w.day % o.every) return;
-      if (o.tax) { const t = o.tax(w); if (t !== w.taxRate) W.setTax(w, t); }
+      if (o.tax) {
+        const t = o.tax(w);
+        if (w.taxes.r !== t || w.taxes.c !== t || w.taxes.i !== t) W.setTax(w, t);
+      }
       // power first: nothing grows without spare capacity
       const spare = w.powerSupply - w.powerDemand;
       if (spare < Math.max(8, 0.08 * w.powerDemand)) {
@@ -142,11 +145,10 @@ export function naive({ reactive = false } = {}) {
       }
       if (w.day % 60 === 0 && w.money > 1500) {
         ext++;
-        const x0 = 26 - ext * 0, y = 32 + (ext % 2 ? -5 : 5) * Math.ceil(ext / 2);
+        const y = 32 + (ext % 2 ? -5 : 5) * Math.ceil(ext / 2);
         for (let yy = Math.min(32, y); yy <= Math.max(32, y); yy++) place(w, T.road, 25, yy);
         for (let x = 25; x <= 37; x++) place(w, T.road, x, y);
         for (let x = 26; x <= 37; x++) { place(w, T.res, x, y - 1); place(w, T.res, x, y - 2); place(w, T.ind, x, y + 1); place(w, T.ind, x, y + 2); }
-        void x0;
       }
     },
   };

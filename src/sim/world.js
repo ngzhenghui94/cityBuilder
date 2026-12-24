@@ -1,27 +1,34 @@
 // World state, terrain generation, placement rules and everything derived from the tiles.
-// Pure logic: no three.js, no DOM. recompute() derives city stats from the tiles, tax rate,
-// policies and traffic, so a save only needs the primary data.
+// Pure logic: no three.js, no DOM. Only the primary data needs saving.
 
-import { SIZE, N, idx, inBounds, TERRAIN, KIND, KIND_COUNT, isZone, MAX_LEVEL, ECON, TOOLS, TOOL_BY_ID, ROADF, WORK_RATIO, SERVICE_REACH } from './constants.js';
-import { step, railOpen, dropStops, emptyTransport, load, wear } from './transport.js';
+import {
+  SIZE, N, idx, inBounds, TERRAIN, KIND, KIND_COUNT, isZone, MAX_LEVEL, DENSITY, footprint, anchorOf, sizeOf,
+  ECON, TOOLS, TOOL_BY_ID, ROADF, WORK_RATIO, SERVICE, reachOf, FUNDING, DEPARTMENTS, MILESTONES, NEEDS, DISASTER,
+} from './constants.js';
+import { step, railOpen, dropStops, emptyTransport, load } from './transport.js';
 import { createCouncil } from './council.js';
 
 const { GRASS, WATER, FOREST } = TERRAIN;
-const { NONE, ROAD, RES, COM, IND, COAL, PARK, HIGHWAY, RAIL, STATION, SCHOOL, CLINIC } = KIND;
+const {
+  NONE, ROAD, RES, COM, IND, COAL, PARK, HIGHWAY, RAIL, STATION, SCHOOL, CLINIC, POLICE, FIRE, RUBBLE, PUMP,
+  MAYOR, STATUE, WHEEL, UNIVERSITY, STADIUM, AIRPORT, SEAPORT,
+} = KIND;
 const HIGHWAY_INSET = 4; // tiles from the map edge
 const TRADE = { r: 0.1, c: 0.3, i: 0.3 }; // demand added while the city is linked to the highway
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const byKind = (table) => Array.from({ length: KIND_COUNT }, (_, k) => table[k] || 0);
-const SUPPLY = byKind(ECON.power);
-const UPKEEP = byKind(ECON.upkeep);
-const LABEL = byKind(Object.fromEntries([...TOOLS].reverse().map((t) => [t.kind, t.label]))); // the first tool of a kind names it
+const POWER = byKind(ECON.power), MAINS = byKind(ECON.water);
+const GIFTS = TOOLS.filter((t) => t.once);
+const ZONE_KEYS = Object.keys(NEEDS);
+const ACCOUNTS = ['general', ...DEPARTMENTS.map((d) => d.id)];
 
 // --- balance knobs that are not part of the shared contract ---
-export { WORK_RATIO };
 const COM_SHARE = 0.22; // shop jobs wanted per resident
 const EMIT_IND = [0, 4, 7, 11]; // pollution emitted per industry tile, by level
-const EMIT_COAL = 70;
-const AMENITY = { park: 50, water: 2.5, forest: 2 };
+const EMIT = byKind({ [COAL]: 70, [AIRPORT]: 4, [SEAPORT]: 5 });
+const CRIME = { [RES]: [0, 6, 14, 30], [COM]: [0, 10, 22, 44], [IND]: [0, 4, 8, 14] };
+const AMENITY = byKind({ [PARK]: 50, [MAYOR]: 30, [STATUE]: 90, [WHEEL]: 35, [UNIVERSITY]: 10, [RUBBLE]: -20 });
+const SCENERY = { [GRASS]: 0, [WATER]: 2.5, [FOREST]: 2 };
 const COMMUTE_OK = 26; // minutes; longer average commutes cost happiness and demand for homes
 const FIELD_RADIUS = 3; // pollution and amenity reach 2 * radius tiles
 const BASE_LAND = 80;
@@ -30,6 +37,18 @@ const NOISE = 16; // land value lost beside a road running at capacity (twice th
 const LAND_NEED = { [RES]: [0, 0, 70, 115], [COM]: [0, 0, 60, 100], [IND]: [0, 0, 0, 0] };
 /** Land value a zone tile needs before it can reach `level`. */
 export const landNeed = (kind, level) => LAND_NEED[kind][level];
+export const homeTaxBase = (homes, land) => homes * clamp(1 + (land - BASE_LAND) / 250, 0.6, 1.5);
+export const maxLevel = (w, i) => w.density[i] || MAX_LEVEL;
+export const isUnlocked = (w, tool) => w.milestone >= (tool.rank || 0);
+/** The department that pays for a kind of building, or undefined for the general budget. */
+export const deptOf = (kind) => (kind === ROAD ? 'roads' : kind === UNIVERSITY ? 'education' : SERVICE[kind]?.dept);
+export const lineName = (line) => `${line.mode === 'bus' ? 'Bus' : 'Train'} ${line.id}`;
+
+export function nameCity(w, text) {
+  // The save limit is 24 UTF-16 units; don't split a surrogate pair at the cut.
+  const name = text.trim().replace(/\s+/g, ' ').slice(0, 24).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+  if (name) w.name = name;
+}
 
 /** mulberry32. State lives in world.rng so ticks are deterministic and survive save/load. */
 export function rand(world) {
@@ -122,16 +141,31 @@ export function createWorld(seed = 1) {
     seed,
     rng: (seed ^ 0x5bd1e995) >>> 0,
     rev: 0,
+    name: '',
     terrain: new Uint8Array(N),
     kind: new Uint8Array(N),
     level: new Uint8Array(N),
+    density: new Uint8Array(N),
     variant: new Uint8Array(N),
     powered: new Uint8Array(N),
     powerGrid: new Uint16Array(N),
     powerSpare: new Uint32Array(N + 1),
+    watered: new Uint8Array(N),
+    waterGrid: new Uint16Array(N),
+    waterSpare: new Uint32Array(N + 1),
+    waterSupply: 0,
+    waterDemand: 0,
+    dry: 0,
     services: new Uint8Array(N),
     schoolResidents: 0,
     clinicResidents: 0,
+    policeResidents: 0,
+    fireResidents: 0,
+    operating: new Uint8Array(KIND_COUNT),
+    crime: new Uint8Array(N),
+    crimeRate: 0,
+    smog: 0,
+    land: BASE_LAND,
     roadAccess: new Uint8Array(N),
     pollution: new Uint8Array(N),
     landValue: new Uint8Array(N),
@@ -139,8 +173,19 @@ export function createWorld(seed = 1) {
     day: 0,
     population: 0,
     jobs: 0,
+    comJobs: 0,
+    industryJobs: 0,
     demand: { r: 0, c: 0, i: 0 },
-    taxRate: ECON.defaultTax,
+    capped: { r: false, c: false, i: false },
+    taxes: { r: ECON.defaultTax, c: ECON.defaultTax, i: ECON.defaultTax },
+    taxBase: { r: 0, c: 0, i: 0 },
+    funding: Object.fromEntries(DEPARTMENTS.map(({ id }) => [id, FUNDING.normal])),
+    upkeep: Object.fromEntries(ACCOUNTS.map((id) => [id, 0])),
+    loans: [],
+    history: [],
+    fires: [],
+    storm: null,
+    disasters: { random: true, safe: DISASTER.quietDays },
     happiness: 0,
     powerSupply: 0,
     powerDemand: 0,
@@ -149,7 +194,7 @@ export function createWorld(seed = 1) {
     council: createCouncil(),
     milestone: 0,
     linked: false,
-    alerts: { power: 0, money: 0, lines: 0, traffic: 0 }, // earliest day each warning may fire again (see sim.js)
+    alerts: { power: 0, water: 0, money: 0, lines: 0, traffic: 0, needs: 0, crime: 0 }, // earliest day each warning may fire again (see sim.js)
     horde: null, // zombie outbreak, see zombies.js
     zombies: [],
     lines: [], // bus and train lines, see transport.js
@@ -202,17 +247,50 @@ function besideCrossing(w, i) {
   return false;
 }
 
+function touches(field, i, value) {
+  const x = i % SIZE;
+  return (x > 0 && field[i - 1] === value) || (x < SIZE - 1 && field[i + 1] === value) ||
+    (i >= SIZE && field[i - SIZE] === value) || (i < N - SIZE && field[i + SIZE] === value);
+}
+
+const free = (k) => k === NONE || k === RUBBLE;
+const clearing = (w, i) => (w.kind[i] === RUBBLE ? TOOL_BY_ID.bulldoze.cost : 0) + (w.terrain[i] === FOREST ? ECON.forestClearCost : 0);
+
 // What the tool would do at (x, y): { ok, cost, reason } plus, when ok, the tile's new kind and level.
 // `ns` is the direction the player is dragging there (true = north-south), used to lay track straight.
 function plan(world, tool, x, y, ns) {
   if (!tool) return no('no tool selected');
-  if (tool.kind === null || tool.kind === undefined) return no('pick stops with the line tool');
-  if (!inBounds(x, y)) return no('out of bounds');
+  if (!tool.plant && tool.kind == null) return no('pick stops with the line tool');
+  if (!isUnlocked(world, tool)) {
+    const m = MILESTONES[tool.rank - 1];
+    return no(`unlocks at ${m.name} (${m.pop.toLocaleString('en-US')} residents)`);
+  }
+  if (tool.once && world.kind.includes(tool.kind)) return no('the city already has one');
+  const size = sizeOf(tool.kind);
+  if (size === 1 && !inBounds(x, y)) return no('out of bounds');
   const i = idx(x, y), k = world.kind[i], lv = world.level[i], terrain = world.terrain[i];
-  let cost = tool.cost, kind = tool.kind, level = 0;
+  let cost = tool.cost, kind = tool.kind, level = 0, tiles;
   if (tool.kind === NONE) {
     if (k === HIGHWAY) return no('the state highway cannot be removed');
     if (k === NONE && terrain !== FOREST) return no('nothing to remove');
+    cost *= sizeOf(k) ** 2;
+  } else if (tool.plant) {
+    if (!free(k) || terrain !== GRASS) return no('trees need bare grass');
+    cost += clearing(world, i);
+    kind = NONE;
+  } else if (size > 1) {
+    tiles = footprint(kind, x, y);
+    let shore = false;
+    for (const tile of tiles) {
+      const j = idx(tile.x, tile.y);
+      if (!inBounds(tile.x, tile.y) || !free(world.kind[j]) || world.terrain[j] === WATER) return no(`needs ${size} × ${size} free tiles`);
+      cost += clearing(world, j);
+      if (tool.shore && touches(world.terrain, j, WATER)) shore = true;
+    }
+    if (tool.shore && !shore) return no('must touch a river or lake');
+  } else if (kind === k && isZone(k)) {
+    if (world.density[i] === tool.density) return no('already zoned like this');
+    level = lv;
   } else if (tool.kind === ROAD && k === ROAD) {
     // drawing over a road: only an avenue changes anything, and costs the difference
     if (!tool.grade || lv & ROADF.AVENUE) return no(tool.grade ? 'already an avenue' : 'occupied');
@@ -237,18 +315,21 @@ function plan(world, tool, x, y, ns) {
     kind = ROAD;
     level = lv | ROADF.RAILX | (axis ? ROADF.NS : 0);
   } else if (tool.kind === STATION && k === RAIL) {
+    if (terrain === WATER) return no('a station cannot stand on a bridge');
     const axis = railAxisOf(world, i);
     if (axis === null) return no('a station needs a straight track');
     level = (axis ?? !!ns) ? ROADF.NS : 0;
   } else if (k === HIGHWAY && tool.kind === ROAD) {
     // "occupied" here read as "roads can't reach the highway"; ending beside it is what links them
     return no(world.linked ? 'your roads already join the highway' : 'end the road beside the highway to join it');
-  } else if (k !== NONE) return no('occupied');
+  } else if (!free(k)) return no('occupied');
   else {
     if (terrain === WATER) {
       if (tool.kind !== ROAD && tool.kind !== RAIL) return no('only roads and rails can cross water');
       cost *= ECON.bridgeMult;
-    } else if (terrain === FOREST) cost += ECON.forestClearCost;
+    }
+    if (tool.shore && !touches(world.terrain, i, WATER)) return no('must touch a river or lake');
+    cost += clearing(world, i);
     if (tool.kind === ROAD) {
       if (besideCrossing(world, i)) return no('a road must cross the railway, not run along it');
       level = tool.grade || 0;
@@ -260,7 +341,7 @@ function plan(world, tool, x, y, ns) {
   }
   // Demolition stays possible while broke: it is the only way left to cut upkeep, so the game cannot lock up.
   if (world.money < cost && tool.kind !== NONE) return no('not enough money', cost);
-  return { ok: true, cost, reason: '', kind, level };
+  return { ok: true, cost, reason: '', kind, level, tiles };
 }
 
 export function canPlace(world, tool, x, y, ns) {
@@ -268,23 +349,61 @@ export function canPlace(world, tool, x, y, ns) {
   return { ok, cost, reason };
 }
 
+function removeBuilding(w, i, replacement) {
+  const start = anchorOf(w, i), size = sizeOf(w.kind[i]);
+  for (let y = 0; y < size; y++)
+    for (let x = 0; x < size; x++) {
+      const j = start + idx(x, y);
+      w.kind[j] = replacement;
+      w.level[j] = w.density[j] = 0;
+      if (w.terrain[j] === FOREST) w.terrain[j] = GRASS;
+      dropStops(w, j);
+    }
+}
+
+// Disasters batch tile changes and recompute once.
+export function wreck(w, i) {
+  const k = w.kind[i];
+  if (k === NONE || k === HIGHWAY || k === RUBBLE) return false;
+  if (isZone(k)) {
+    if (!w.level[i]) return false;
+    w.level[i] = 0;
+  } else removeBuilding(w, i, w.terrain[i] === WATER ? NONE : RUBBLE);
+  return true;
+}
+
 export function applyTool(world, tool, x, y, ns) {
   const p = plan(world, tool, x, y, ns);
   if (!p.ok) return false;
   const i = idx(x, y);
-  world.kind[i] = p.kind;
-  world.level[i] = p.level;
-  if (world.terrain[i] === FOREST) world.terrain[i] = GRASS;
+  if (tool.kind === NONE) {
+    removeBuilding(world, i, NONE);
+    world.fires = world.fires.filter((f) => world.kind[f.i] || world.terrain[f.i] === FOREST); // nothing left to burn
+  } else if (p.tiles) {
+    for (let part = 0; part < p.tiles.length; part++) {
+      const tile = p.tiles[part], j = idx(tile.x, tile.y);
+      world.kind[j] = p.kind;
+      world.level[j] = part;
+      world.terrain[j] = GRASS;
+    }
+  } else {
+    world.kind[i] = p.kind;
+    world.level[i] = p.level;
+    world.density[i] = tool.density || 0;
+    if (tool.plant) world.terrain[i] = FOREST;
+    else if (world.terrain[i] === FOREST) world.terrain[i] = GRASS;
+  }
   world.money -= p.cost;
   world.rev++;
-  dropStops(world, i); // a bulldozed stop or station leaves its lines
   recompute(world);
   return true;
 }
 
-export function setTax(world, percent) {
-  if (!Number.isFinite(percent)) return;
-  world.taxRate = clamp(Math.round(percent), ECON.minTax, ECON.maxTax);
+export function setTax(world, percent, zone) {
+  if (!Number.isFinite(percent) || (zone !== undefined && !ZONE_KEYS.includes(zone))) return;
+  const rate = clamp(Math.round(percent), ECON.minTax, ECON.maxTax);
+  if (zone === undefined) world.taxes.r = world.taxes.c = world.taxes.i = rate;
+  else world.taxes[zone] = rate;
   recompute(world); // demand and happiness depend on tax
 }
 
@@ -295,6 +414,8 @@ const plants = new Int32Array(N);
 const mark = new Uint8Array(N);
 const fieldA = new Float64Array(N);
 const fieldB = new Float64Array(N);
+const standing = new Uint16Array(KIND_COUNT);
+const roadNoise = new Float64Array(N);
 
 // enqueue the built 4-neighbours of i whose mark is `from`, re-marking them `to`
 function spread(kind, i, tail, from, to) {
@@ -306,7 +427,8 @@ function spread(kind, i, tail, from, to) {
   return tail;
 }
 function visit(kind, j, tail, from, to) {
-  if (kind[j] !== NONE && kind[j] !== HIGHWAY && mark[j] === from) { // power runs through buildings and roads, not the highway
+  // Mains run underground, so they survive under rubble: else one broken road would empty whole districts.
+  if (mark[j] === from && kind[j] !== NONE && kind[j] !== HIGHWAY) {
     mark[j] = to;
     queue[tail++] = j;
   }
@@ -319,28 +441,30 @@ function markReach(field, x, y, reach, bit) {
       if (inBounds(x + dx, y + dy)) field[idx(x + dx, y + dy)] |= bit;
 }
 
-function computePower(world) {
-  const { kind, level, powered, powerGrid, powerSpare, services, roadAccess } = world;
-  powered.fill(0);
-  powerGrid.fill(0);
-  powerSpare.fill(0);
-  services.fill(0);
+function flood(world, supply, demand, served, grids, spare) {
+  const { kind, level, powered } = world;
+  served.fill(0);
+  grids.fill(0);
+  spare.fill(0);
   mark.fill(0);
+  let total = 0;
   for (let start = 0; start < N; start++) {
-    if (mark[start] || !SUPPLY[kind[start]]) continue;
+    const k = kind[start];
+    if (!supply[k] || level[start] || mark[start] || (k === PUMP && !powered[start])) continue;
     // 1) flood this network to find all of its plants and their combined supply
     let head = 0, tail = 0, plantCount = 0, left = 0;
     queue[tail++] = start;
     mark[start] = 1;
     while (head < tail) {
-      const i = queue[head++];
-      if (SUPPLY[kind[i]]) {
+      const i = queue[head++], source = kind[i];
+      if (supply[source] && !level[i] && (source !== PUMP || powered[i])) {
         plants[plantCount++] = i;
-        left += SUPPLY[kind[i]];
+        left += supply[source];
       }
       tail = spread(kind, i, tail, 0, 1);
     }
     // 2) hand the supply out breadth-first from the plants, so the furthest tiles brown out first
+    total += left;
     const grid = start + 1; // reserve zero for tiles with no path to a plant
     head = tail = 0;
     for (let p = 0; p < plantCount; p++) {
@@ -349,27 +473,50 @@ function computePower(world) {
     }
     while (head < tail) {
       const i = queue[head++];
-      powerGrid[i] = grid;
-      const k = kind[i], use = isZone(k) ? ECON.powerUse[level[i]] : 0;
+      grids[i] = grid;
+      const use = isZone(kind[i]) ? demand[level[i]] : 0;
       if (left > 0 && use <= left) {
-        powered[i] = 1;
+        served[i] = 1;
         left -= use;
-        if ((k === SCHOOL || k === CLINIC) && roadAccess[i])
-          markReach(services, i % SIZE, Math.floor(i / SIZE), SERVICE_REACH, k === SCHOOL ? 1 : 2);
       } else left = 0; // once one tile goes dark, everything further out does too
       tail = spread(kind, i, tail, 1, 2);
     }
-    powerSpare[grid] = left;
+    spare[grid] = left;
   }
+  return total;
 }
 
 function computeRoadAccess(world) {
   const { kind, roadAccess } = world;
-  const reach = ECON.roadReach;
   roadAccess.fill(0);
-  for (let y = 0; y < SIZE; y++)
-    for (let x = 0; x < SIZE; x++)
-      if (kind[idx(x, y)] === ROAD) markReach(roadAccess, x, y, reach, 1);
+  roadNoise.fill(0);
+  mark.fill(0);
+  let head = 0, tail = 0;
+  for (let i = 0; i < N; i++) {
+    if (kind[i] !== ROAD) continue;
+    markReach(roadAccess, i % SIZE, (i / SIZE) | 0, ECON.roadReach, 1);
+    if (touches(kind, i, HIGHWAY)) (mark[i] = 1), (queue[tail++] = i);
+    if (!world.traffic[i]) continue;
+    // Only the busiest adjacent road counts.
+    const noise = Math.min(2.2, load(world, i) - 0.35) * NOISE;
+    if (noise <= 0) continue;
+    roadNoise[i] = Math.max(roadNoise[i], noise);
+    for (let d = 0; d < 4; d++) {
+      const j = step(i, d);
+      if (j >= 0) roadNoise[j] = Math.max(roadNoise[j], noise);
+    }
+  }
+  // Linked: a road network touches both the highway and a zone.
+  world.linked = false;
+  while (head < tail) {
+    const i = queue[head++];
+    for (let d = 0; d < 4; d++) {
+      const j = step(i, d);
+      if (j < 0) continue;
+      if (isZone(kind[j])) return void (world.linked = true);
+      if (kind[j] === ROAD && !mark[j]) (mark[j] = 1), (queue[tail++] = j);
+    }
+  }
 }
 
 // running-sum box filter along one axis; tiles off the map count as 0
@@ -396,178 +543,168 @@ function diffuse(field) {
   for (let i = 0; i < N; i++) field[i] *= scale;
 }
 
-function computeFields(world) {
-  const { kind, level, terrain, pollution, landValue } = world;
-  for (let i = 0; i < N; i++) fieldA[i] = kind[i] === IND ? EMIT_IND[level[i]] : kind[i] === COAL ? EMIT_COAL : 0;
-  diffuse(fieldA);
-  const emissions = world.council.policies.includes('cleanAir') ? 0.5 : 1;
-  for (let i = 0; i < N; i++) pollution[i] = Math.min(255, Math.round(fieldA[i] * emissions));
-  for (let i = 0; i < N; i++)
-    fieldA[i] = kind[i] === PARK ? AMENITY.park : terrain[i] === WATER ? AMENITY.water : terrain[i] === FOREST ? AMENITY.forest : 0;
-  diffuse(fieldA);
-  const { cover } = world;
+function computeBuildings(w) {
+  const { kind, level, powered, roadAccess, services, operating, upkeep } = w;
+  standing.fill(0);
+  operating.fill(0);
+  services.fill(0);
+  let avenues = 0;
   for (let i = 0; i < N; i++) {
-    // traffic noise: the busiest road at or next to the tile
-    let noise = kind[i] === ROAD ? load(world, i) : 0;
-    for (let d = 0; d < 4; d++) {
-      const j = step(i, d);
-      if (j >= 0 && kind[j] === ROAD) noise = Math.max(noise, load(world, j));
-    }
-    noise = Math.min(2.2, Math.max(0, noise - 0.35)) * NOISE;
-    const school = world.services[i] & 1 ? 25 : 0;
-    landValue[i] = clamp(Math.round(BASE_LAND + fieldA[i] - pollution[i] - noise + COVER_LAND[cover[i]] + school), 0, 255);
-  }
-}
-
-function computeStats(world) {
-  const { kind, level, powered, pollution, landValue } = world;
-  let schoolResidents = 0, clinicResidents = 0;
-  let upkeep = 0, coalPlants = 0, unpowered = 0, brownout = false;
-  let pop = 0, comJobs = 0, indJobs = 0, supply = 0, use = 0, built = 0, lit = 0, landSum = 0, smogSum = 0;
-  for (let i = 0; i < N; i++) {
-    const k = kind[i], l = level[i];
-    if (k === NONE) continue;
-    upkeep += UPKEEP[k];
+    const k = kind[i];
+    if (k === NONE || k === HIGHWAY || k === RUBBLE || isZone(k)) continue;
     if (k === ROAD) {
-      if (l & ROADF.AVENUE) upkeep += ECON.avenueUpkeep;
+      standing[ROAD]++;
+      if (level[i] & ROADF.AVENUE) avenues++;
       continue;
     }
-    if (k === COAL) coalPlants++;
-    supply += SUPPLY[k];
+    const size = sizeOf(k);
+    if (size > 1 && level[i]) continue;
+    standing[k]++;
+    let lit = powered[i], access = roadAccess[i];
+    for (let part = 1; part < size * size && !(lit && access); part++) {
+      const j = i + part % size + ((part / size) | 0) * SIZE;
+      lit |= powered[j];
+      access |= roadAccess[j];
+    }
+    if (!lit || !access) continue;
+    if (operating[k] < 255) operating[k]++;
+    if (SERVICE[k]) markReach(services, i % SIZE, (i / SIZE) | 0, reachOf(w, k), SERVICE[k].bit);
+  }
+  w.coalPlants = standing[COAL];
+  for (const id of ACCOUNTS) upkeep[id] = 0;
+  upkeep.roads = avenues * ECON.avenueUpkeep;
+  for (let k = 1; k < KIND_COUNT; k++) {
+    if (!standing[k] || !ECON.upkeep[k]) continue;
+    const dept = deptOf(k) || 'general';
+    upkeep[dept] += standing[k] * ECON.upkeep[k];
+  }
+  for (const id of ACCOUNTS) upkeep[id] = Math.round(upkeep[id] * 100) / 100;
+}
+
+function computeFields(w, jobless) {
+  const { kind, level, terrain, services, crime, pollution, landValue, population, operating, taxBase } = w;
+  const { policies } = w.council;
+  if (population) {
+    // The zone census left crime sources in fieldA.
+    diffuse(fieldA);
+    const rate = 0.16 * (1 + jobless) * Math.min(1, population / 1000) * (policies.includes('watch') ? 0.8 : 1);
+    for (let i = 0; i < N; i++)
+      crime[i] = Math.min(255, Math.round(fieldA[i] * rate * (services[i] & SERVICE[POLICE].bit ? 0.25 : 1)));
+  } else crime.fill(0);
+
+  if (w.industryJobs || standing[COAL] || standing[AIRPORT] || standing[SEAPORT]) {
+    const industry = operating[UNIVERSITY] ? 0.75 : 1;
+    for (let i = 0; i < N; i++) fieldA[i] = kind[i] === IND ? EMIT_IND[level[i]] * industry : EMIT[kind[i]];
+    diffuse(fieldA);
+    const emissions = policies.includes('cleanAir') ? 0.5 : 1;
+    for (let i = 0; i < N; i++) pollution[i] = Math.min(255, Math.round(fieldA[i] * emissions));
+  } else pollution.fill(0);
+
+  for (let i = 0; i < N; i++) fieldA[i] = AMENITY[kind[i]] || SCENERY[terrain[i]];
+  diffuse(fieldA);
+  let school = 0, clinic = 0, police = 0, fire = 0, landSum = 0, smogSum = 0, crimeSum = 0, homeBase = 0;
+  for (let i = 0; i < N; i++) {
+    const bits = services[i];
+    const bonus = (bits & SERVICE[SCHOOL].bit ? 25 : 0) + (kind[i] === RES && w.density[i] === DENSITY.LIGHT ? 15 : 0);
+    const value = BASE_LAND + fieldA[i] - pollution[i] - roadNoise[i] + COVER_LAND[w.cover[i]] + bonus - crime[i] * 0.2;
+    landValue[i] = clamp(Math.round(value), 0, 255);
+    if (kind[i] !== RES || !level[i]) continue;
+    const homes = ECON.housing[level[i]];
+    if (bits & SERVICE[SCHOOL].bit) school += homes;
+    if (bits & SERVICE[CLINIC].bit) clinic += homes;
+    if (bits & SERVICE[POLICE].bit) police += homes;
+    if (bits & SERVICE[FIRE].bit) fire += homes;
+    landSum += homes * landValue[i];
+    smogSum += homes * pollution[i];
+    crimeSum += homes * crime[i];
+    homeBase += homeTaxBase(homes, landValue[i]);
+  }
+  w.schoolResidents = school;
+  w.clinicResidents = clinic;
+  w.policeResidents = police;
+  w.fireResidents = fire;
+  w.land = population ? Math.round(landSum * 10 / population) / 10 : BASE_LAND;
+  w.smog = population ? Math.round(smogSum * 10 / population) / 10 : 0;
+  w.crimeRate = population ? Math.round(crimeSum * 10 / population) / 10 : 0;
+  taxBase.r = homeBase;
+  const perJob = w.jobs ? Math.min(w.jobs, population * WORK_RATIO) / w.jobs * 0.8 * (operating[UNIVERSITY] ? 1.1 : 1) : 0;
+  taxBase.c = w.comJobs * perJob;
+  taxBase.i = w.industryJobs * perJob;
+}
+
+function computeStats(w) {
+  const { kind, level, powered, watered, taxes, operating, demand, capped } = w;
+  let unpowered = 0, brownout = false, dry = 0, powerUse = 0, waterUse = 0;
+  let pop = 0, comJobs = 0, indJobs = 0, built = 0, lit = 0;
+  fieldA.fill(0);
+  for (let i = 0; i < N; i++) {
+    const k = kind[i], l = level[i];
     if (!isZone(k)) continue;
     if (!powered[i]) {
-      if (world.powerGrid[i]) brownout = true;
+      if (w.powerGrid[i]) brownout = true;
       else unpowered++;
     }
     if (!l) continue;
-    use += ECON.powerUse[l];
+    fieldA[i] = CRIME[k][l];
+    powerUse += ECON.powerUse[l];
+    waterUse += ECON.waterUse[l];
+    if (ECON.waterUse[l] && !watered[i]) dry++;
     built++;
     lit += powered[i];
-    if (k === RES) {
-      const homes = ECON.housing[l];
-      pop += homes;
-      if (world.services[i] & 1) schoolResidents += homes;
-      if (world.services[i] & 2) clinicResidents += homes;
-      landSum += homes * landValue[i];
-      smogSum += homes * pollution[i];
-    } else if (k === COM) comJobs += ECON.jobs[COM][l];
+    if (k === RES) pop += ECON.housing[l];
+    else if (k === COM) comJobs += ECON.jobs[COM][l];
     else indJobs += ECON.jobs[IND][l];
   }
   const jobs = comJobs + indJobs, workers = pop * WORK_RATIO;
-  const taxDelta = world.taxRate - ECON.defaultTax;
-  world.population = pop;
-  world.schoolResidents = schoolResidents;
-  world.clinicResidents = clinicResidents;
-  world.jobs = jobs;
-  world.industryJobs = indJobs;
-  world.coalPlants = coalPlants;
-  world.tileUpkeep = Math.round(upkeep * 100) / 100;
-  world.unpowered = unpowered;
-  world.brownout = brownout;
-  world.powerSupply = supply;
-  world.powerDemand = use;
+  w.population = pop;
+  w.jobs = jobs;
+  w.comJobs = comJobs;
+  w.industryJobs = indJobs;
+  w.unpowered = unpowered;
+  w.brownout = brownout;
+  w.powerDemand = powerUse;
+  w.waterDemand = waterUse;
+  w.dry = dry;
 
-  const land = pop ? landSum / pop : BASE_LAND, smog = pop ? smogSum / pop : 0;
   const jobless = pop ? Math.max(0, workers - jobs - 10) / workers : 0; // the first few settlers get by without employers
-  const dark = built ? 1 - lit / built : 0;
-  // long commutes and neighbourhoods cut off from the jobs wear people down (figures from transport.js)
-  const t = world.transport, slow = Math.min(15, Math.max(0, t.commute - COMMUTE_OK) * 0.6);
+  computeFields(w, jobless);
+  const utilities = built ? (35 * (built - lit) + 12 * dry) / built : 0;
+  const t = w.transport, slow = Math.min(15, Math.max(0, t.commute - COMMUTE_OK) * 0.6);
   const cutOff = workers ? Math.min(1, t.stranded / workers) : 0;
-  const health = pop ? 12 * clinicResidents / pop : 0;
-  world.happiness = Math.round(clamp(58 + (land - BASE_LAND) * 0.2 - smog * 0.4 - dark * 35 - jobless * 30 - taxDelta * 2.5 - slow - cutOff * 25 + health, 0, 100));
+  const health = pop ? 12 * w.clinicResidents / pop : 0;
+  let landmarks = operating[STADIUM] ? 4 : 0;
+  for (const tool of GIFTS) if (standing[tool.kind]) landmarks += 2;
+  const r = taxes.r - ECON.defaultTax, c = taxes.c - ECON.defaultTax, i = taxes.i - ECON.defaultTax;
+  // Every town has some crime; people mind what goes beyond it.
+  const mood = 58 + (w.land - BASE_LAND) * 0.2 - w.smog * 0.4 - Math.max(0, w.crimeRate - 20) * 0.1 - utilities -
+    jobless * 30 - slow - cutOff * 25 + health + landmarks;
+  w.happiness = Math.round(clamp(mood - 2 * r - 0.25 * (c + i), 0, 100));
 
-  // Homes want spare jobs, shops want customers, industry wants idle workers. The constant terms let a
-  // brand-new city start growing; the 0.15/0.1 slack keeps homes and industry from deadlocking each other.
+  // Keep the original single-rate response for homes without charging them for changes to business tax.
+  const homeMood = Math.round(clamp(mood - 2.5 * r, 0, 100));
   const scale = 0.5 * workers + 30;
-  world.demand.r = clamp((jobs - workers + 20 + 0.15 * workers) / scale + (world.happiness - 50) / 100 - taxDelta * 0.06 - slow * 0.025, -1, 1);
-  world.demand.c = clamp((COM_SHARE * pop - comJobs) / (0.5 * COM_SHARE * pop + 12) - taxDelta * 0.04, -1, 1);
-  world.demand.i = clamp((workers - jobs + 15 + 0.1 * workers) / scale - taxDelta * 0.04, -1, 1);
-  if (world.linked) for (const k of ['r', 'c', 'i']) world.demand[k] = clamp(world.demand[k] + TRADE[k], -1, 1);
-  const { policies } = world.council;
-  if (policies.includes('housing')) world.demand.r = Math.min(1, world.demand.r + 0.2);
+  demand.r = clamp((jobs - workers + 20 + 0.15 * workers) / scale + (homeMood - 50) / 100 - r * 0.06 - slow * 0.025, -1, 1);
+  demand.c = clamp((COM_SHARE * pop - comJobs) / (0.5 * COM_SHARE * pop + 12) - c * 0.04, -1, 1);
+  demand.i = clamp((workers - jobs + 15 + 0.1 * workers) / scale - i * 0.04, -1, 1);
+  if (w.linked) for (const z of ZONE_KEYS) demand[z] = clamp(demand[z] + TRADE[z], -1, 1);
+  const { policies } = w.council;
+  if (policies.includes('housing')) demand.r += 0.2;
   if (policies.includes('enterprise')) {
-    world.demand.c = Math.min(1, world.demand.c + 0.2);
-    world.demand.i = Math.min(1, world.demand.i + 0.2);
+    demand.c += 0.2;
+    demand.i += 0.2;
   }
+  if (operating[AIRPORT]) demand.c += 0.1;
+  if (operating[SEAPORT]) demand.i += 0.1;
+  capped.r = pop > NEEDS.r.over && !operating[NEEDS.r.kind];
+  capped.c = comJobs > NEEDS.c.over && !operating[NEEDS.c.kind];
+  capped.i = indJobs > NEEDS.i.over && !operating[NEEDS.i.kind];
+  for (const z of ZONE_KEYS) demand[z] = Math.min(capped[z] ? 0 : 1, demand[z]);
 }
 
-// Linked: some road network touches both the highway and a zone.
-function computeLink(world) {
-  const { kind } = world;
-  const touches = (i, k) => {
-    const x = i % SIZE;
-    return (x > 0 && kind[i - 1] === k) || (x < SIZE - 1 && kind[i + 1] === k) || (i >= SIZE && kind[i - SIZE] === k) || (i < N - SIZE && kind[i + SIZE] === k);
-  };
-  mark.fill(0);
-  let head = 0, tail = 0;
-  for (let i = 0; i < N; i++) if (kind[i] === ROAD && touches(i, HIGHWAY)) (mark[i] = 1), (queue[tail++] = i);
-  world.linked = false;
-  while (head < tail) {
-    const i = queue[head++], x = i % SIZE;
-    if (touches(i, RES) || touches(i, COM) || touches(i, IND)) return void (world.linked = true);
-    for (const j of [x > 0 ? i - 1 : -1, x < SIZE - 1 ? i + 1 : -1, i - SIZE, i + SIZE])
-      if (j >= 0 && j < N && kind[j] === ROAD && !mark[j]) (mark[j] = 1), (queue[tail++] = j);
-  }
+export function recompute(w) {
+  computeRoadAccess(w);
+  w.powerSupply = flood(w, POWER, ECON.powerUse, w.powered, w.powerGrid, w.powerSpare);
+  w.waterSupply = flood(w, MAINS, ECON.waterUse, w.watered, w.waterGrid, w.waterSpare);
+  computeBuildings(w);
+  computeStats(w);
 }
-
-export function recompute(world) {
-  computeRoadAccess(world);
-  computePower(world);
-  computeFields(world);
-  computeLink(world);
-  computeStats(world);
-}
-
-// --- hover text ----------------------------------------------------------------------------
-
-export function tileInfo(world, x, y) {
-  if (!inBounds(x, y)) return '';
-  const i = idx(x, y), k = world.kind[i], l = world.level[i], terrain = world.terrain[i];
-  const value = world.landValue[i];
-  const land = value < 60 ? 'poor land' : value < 100 ? 'fair land' : value < 140 ? 'good land' : 'prime land';
-  const parts = [];
-  if (k === NONE) {
-    parts.push(['Grass', 'Water', 'Forest'][terrain]);
-    if (terrain !== WATER) parts.push(land);
-  } else if (k === ROAD) {
-    parts.push(`${l & ROADF.AVENUE ? 'Avenue' : 'Road'}${terrain === WATER ? ' bridge' : ''}${l & ROADF.RAILX ? ' with a level crossing' : ''}`);
-    const r = load(world, i), v = world.traffic[i];
-    parts.push(v ? `${nf(v)} trips a day · ${r < 0.5 ? 'quiet' : r < 0.85 ? 'busy' : r < 1.2 ? 'congested' : 'jammed'}` : 'no traffic');
-    if (wear(world, i) >= 0.05) parts.push(`wear $${wear(world, i).toFixed(2)}/day`);
-    const stops = world.lines.filter((ln) => ln.stops.includes(i));
-    if (stops.length) parts.push(`bus stop: ${stops.map(lineName).join(', ')}`);
-  } else if (k === RAIL) parts.push(terrain === WATER ? 'Railway bridge' : 'Railway');
-  else if (k === STATION) {
-    const lines = world.lines.filter((ln) => ln.stops.includes(i));
-    parts.push('Train station', lines.length ? lines.map(lineName).join(', ') : 'no train line stops here yet: use the Train line tool');
-  }
-  else if (k === HIGHWAY) parts.push('Highway', world.linked ? 'trade flowing into your city' : 'connect a road to it to bring in trade');
-  else if (isZone(k)) {
-    parts.push(LABEL[k], l ? `level ${l}` : 'empty lot');
-    if (l) parts.push(k === RES ? `${ECON.housing[l]} residents` : `${ECON.jobs[k][l]} jobs`);
-    if (!world.roadAccess[i]) parts.push('no road');
-    if (!world.powered[i]) parts.push('no power');
-    if (world.roadAccess[i] && world.powered[i]) {
-      if (l && l < MAX_LEVEL && value < landNeed(k, l + 1)) parts.push('needs nicer surroundings to grow');
-      else if (k !== IND) parts.push(land);
-    }
-    if (k === RES) parts.push(['no school or clinic', 'school nearby', 'clinic nearby', 'school and clinic nearby'][world.services[i]]);
-  } else if (k === SCHOOL || k === CLINIC) {
-    parts.push(LABEL[k]);
-    if (world.powered[i] && world.roadAccess[i]) parts.push(`open · serves homes within ${SERVICE_REACH} tiles`);
-    else {
-      parts.push('closed');
-      if (!world.powered[i]) parts.push('no power');
-      if (!world.roadAccess[i]) parts.push(`needs a road within ${ECON.roadReach} tiles`);
-    }
-  } else {
-    parts.push(LABEL[k]);
-    if (SUPPLY[k]) parts.push(`${SUPPLY[k]} power`);
-  }
-  if (terrain !== WATER && world.pollution[i] > 40) parts.push('polluted');
-  if (world.cover[i] && k !== STATION && k !== ROAD) parts.push(world.cover[i] === 2 ? 'near a train station' : 'near a bus stop');
-  return parts.join(' · ');
-}
-
-const nf = (n) => Math.round(n).toLocaleString('en-US');
-export const lineName = (line) => `${line.mode === 'bus' ? 'Bus' : 'Train'} ${line.id}`;

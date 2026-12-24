@@ -1,13 +1,15 @@
 // Wires the simulation, the renderer and the HUD together and runs the game loop.
-import { SAVE_KEY, TOOLS, TOOL_BY_ID, ZOMBIE, idx } from './sim/constants.js';
-import { createWorld, canPlace, applyTool, setTax, tileInfo, lineName } from './sim/world.js';
-import { tick, setPolicy } from './sim/sim.js';
+import { SAVE_KEY, CITY_NAMES, TOOLS, TOOL_BY_ID, SERVICE, ZOMBIE, idx } from './sim/constants.js';
+import { createWorld, canPlace, applyTool, setTax, nameCity, lineName } from './sim/world.js';
+import { tick, setPolicy, setFunding, takeLoan, repayLoan } from './sim/sim.js';
+import { inspect, tileInfo } from './sim/inspect.js';
+import { startDisaster } from './sim/disasters.js';
 import { acceptPledge, abandonPledge } from './sim/council.js';
 import { updateWishes } from './sim/wishes.js';
 import { addLine, removeLine, setVehicles, checkLine, canStop } from './sim/transport.js';
 import { createCity } from './sim/starter.js';
 import { startOutbreak } from './sim/zombies.js';
-import { serialize, deserialize } from './sim/save.js';
+import { serialize, deserialize, isOlderSave, UPGRADE_GRANT } from './sim/save.js';
 import { createRenderer } from './render/renderer.js';
 import { createUI } from './ui/ui.js';
 import { attachInput } from './ui/input.js';
@@ -38,7 +40,12 @@ function write(key) {
 const newSeed = () => (Math.random() * 2 ** 32) >>> 0;
 // A new game starts with a grown town; `?blank` in the URL gives empty land instead.
 const BLANK = new URLSearchParams(location.search).has('blank');
-const newWorld = () => (BLANK ? createWorld : createCity)(newSeed());
+function newWorld(blank = BLANK) {
+  const next = (blank ? createWorld : createCity)(newSeed());
+  nameCity(next, CITY_NAMES[next.seed % CITY_NAMES.length]);
+  return next;
+}
+const news = [];
 
 let world, renderer;
 let wishRev;
@@ -52,8 +59,17 @@ const canvas = document.getElementById('game');
 const root = document.getElementById('ui');
 const ui = createUI(root, {
   onSpeed: setSpeed,
-  onTax: (percent) => setTax(world, percent),
+  onTax: (percent, zone) => setTax(world, percent, zone),
+  onFunding: (dept, percent) => setFunding(world, dept, percent),
+  onTakeLoan: () => takeLoan(world),
+  onRepayLoan: () => repayLoan(world),
+  onRename: (text) => nameCity(world, text),
   getWorld: () => world,
+  getNews: () => news,
+  onFocus: (tile) => renderer.focus(tile),
+  onPreview: (tiles) => renderer.setPreview(tiles, true),
+  mapImage: (ctx) => renderer.mapImage(ctx),
+  viewCorners: () => renderer.viewCorners(),
   onAcceptPledge(id) {
     const result = acceptPledge(world, id);
     if (result.ok && draft.stops.length) showDraft();
@@ -61,11 +77,25 @@ const ui = createUI(root, {
   },
   onAbandonPledge: () => abandonPledge(world),
   onPolicy: (id, enabled) => setPolicy(world, id, enabled),
-  onNew: () => show(newWorld()),
-  onZombies: () =>
-    startOutbreak(world)
-      ? ui.toast(`Outbreak! The first wave arrives in ${ZOMBIE.firstWave} days. Build Watchtowers (T).`, 'warning')
-      : ui.toast('The city is already under attack.', 'warning'),
+  onNew({ name, blank, funds }) {
+    const next = newWorld(blank);
+    nameCity(next, name);
+    next.money = funds;
+    show(next);
+  },
+  onRandomDisasters: (on) => { world.disasters.random = on; },
+  onDisaster(id) {
+    if (id === 'zombies') {
+      if (!startOutbreak(world)) return ui.toast('The city is already under attack.', 'warning');
+      return announce([{ type: 'warning', text: `Outbreak! The first wave arrives in ${ZOMBIE.firstWave} days. Build Watchtowers (T).` }]);
+    }
+    const result = startDisaster(world, id);
+    if (!result.ok) return ui.toast(result.reason, 'warning');
+    announce(result.events);
+    const site = result.events.findLast((event) => event.at != null);
+    if (site) renderer.focus(site.at);
+    refreshWishes();
+  },
   onTool(tool) {
     draft.stops = [];
     showDraft();
@@ -107,7 +137,7 @@ const ui = createUI(root, {
     if (!text) return ui.toast('No saved city yet. Use Save first.', 'warning');
     try {
       show(deserialize(text));
-      ui.toast('City loaded.', 'info');
+      if (!upgradeNotice(text)) ui.toast('City loaded.', 'info');
     } catch (err) {
       ui.toast(err.message, 'warning');
     }
@@ -126,7 +156,25 @@ function setSpeed(next) {
   speed = next;
 }
 
+function announce(events) {
+  for (const { text, type, at, shake } of events) {
+    news.unshift({ day: world.day, text, type, at });
+    if (news.length > 30) news.pop();
+    ui.toast(text, type, at);
+    if (shake) renderer.shake();
+  }
+}
+
+function upgradeNotice(text) {
+  if (!isOlderSave(text)) return false;
+  ui.toast(`Your city now has water, police and fire services. A $${UPGRADE_GRANT.toLocaleString('en-US')} grant will help you set them up.`, 'info');
+  return true;
+}
+
 function show(next) {
+  news.length = 0;
+  ui.showInspector(null);
+  ui.setTool(null);
   world = next;
   linked = next.linked;
   pending = 0;
@@ -201,7 +249,10 @@ function firstWorld() {
     try {
       const saved = deserialize(text);
       const { active, round, policies } = saved.council;
-      if (active || round || policies.length || saved.kind.some((k) => k)) return saved;
+      if (active || round || policies.length || saved.kind.some((k) => k)) {
+        upgradeNotice(text);
+        return saved;
+      }
     } catch {
       damaged = true;
     }
@@ -223,6 +274,7 @@ const input = attachInput(canvas, {
   applyTool,
   tileInfo,
   onHover: ui.setHoverInfo,
+  onInspect: (tile) => ui.showInspector(tile && inspect(world, tile.x, tile.y)),
   onBuilt(count, spent, x, y, tool) {
     ui.receipt(count, spent, x, y, tool);
     refreshWishes();
@@ -248,12 +300,15 @@ let last = performance.now(), lastWorld, lastRev, lastDay;
 function frame(now) {
   const dt = Math.min((now - last) / 1000, 0.25); // a tab coming back from the background is one short step
   last = now;
-  // City Hall suspends the clock without overriding the player's chosen speed.
-  const rate = ui.cityHallOpen() ? 0 : speed;
+  // Decisions suspend the clock without overriding the player's chosen speed.
+  const rate = ui.timePaused() ? 0 : speed;
   pending += dt * rate;
   for (let n = 0; rate && n < MAX_TICKS_PER_FRAME && pending >= TICK_SECONDS; n++) {
     pending -= TICK_SECONDS;
-    for (const event of tick(world)) ui.toast(event.text, event.type);
+    const calm = !world.storm, events = tick(world);
+    announce(events);
+    // A storm or an earthquake is worth watching: drop out of fast forward when one strikes.
+    if ((calm && world.storm) || events.some((e) => e.shake)) speed = Math.min(speed, 1);
     refreshWishes();
     if (world.day % AUTOSAVE_DAYS === 0) autosave();
   }
@@ -265,7 +320,7 @@ function frame(now) {
     lastDay = world.day;
     if (draft.stops.length) showDraft();
     const tool = ui.getTool();
-    if (tool === TOOL_BY_ID.school || tool === TOOL_BY_ID.clinic) input.refresh();
+    if (SERVICE[tool?.kind]) input.refresh();
   }
   ui.update(world, rate); // the budget refreshes transport before we draw the overlays
   renderer.render(dt, rate);
@@ -281,6 +336,7 @@ window.__game = {
   renderer,
   ui,
   tick,
+  disasters: startDisaster,
   applyTool,
   TOOLS,
   setSpeed,

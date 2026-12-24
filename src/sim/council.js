@@ -1,4 +1,4 @@
-import { ECON, KIND, SERVICE_REACH } from './constants.js';
+import { ECON, KIND, SERVICE } from './constants.js';
 import { policySlots } from './policies.js';
 
 const SLATES = [['school', 'growth', 'transit'], ['clinic', 'jobs', 'access']];
@@ -18,12 +18,12 @@ function nearStops({ kind, level, cover }) {
 export const PLEDGES = {
   school: {
     name: 'School places', unit: 'residents served', tool: 'school', view: 'services',
-    hint: `Power a school near a road, within ${SERVICE_REACH} tiles of homes without one.`,
+    hint: `Power a school near a road, within ${SERVICE[KIND.SCHOOL].reach} tiles of homes without one.`,
     count: (w) => w.schoolResidents, step: 60, ramp: 1, cap: 8000,
   },
   clinic: {
     name: 'Local care', unit: 'residents served', tool: 'clinic', view: 'services',
-    hint: `Power a clinic near a road, within ${SERVICE_REACH} tiles of homes without one.`,
+    hint: `Power a clinic near a road, within ${SERVICE[KIND.CLINIC].reach} tiles of homes without one.`,
     count: (w) => w.clinicResidents, step: 60, ramp: 1, cap: 8000,
   },
   growth: {

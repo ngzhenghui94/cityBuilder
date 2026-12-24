@@ -1,6 +1,7 @@
-// Procedural low-poly models. Every model fits one 1x1 tile, sits on y = 0 and has its front on +z.
+// Procedural low-poly models. Buildings sit on y = 0 with their front on +z.
 // Each entry is { geo, h (roof height, for status icons), smoke: [[x, y, z, size, dark]] }.
 import { builder, TINT as T, LIGHT, EPS } from './build.js';
+import { createCivic } from './civic.js';
 
 const W = 0xffffff; // white + TINT = "paint me with the instance colour"
 const C = {
@@ -449,23 +450,23 @@ const park = [
 // Empty zoned land. Readable without colour: homes = picket frame + tiny house, shops = diagonal
 // stripes + tiny storefront, industry = cross-hatch + tiny shed with a stack.
 const lots = [
-  (b) => {
+  (b, n) => {
     b.box(0.9, 0.012, 0.9, 0, 0, 0, 0xbfe3a4);
     for (const s of [-1, 1]) b.box(0.9, 0.022, 0.035, 0, 0, s * 0.4325, 0x5fae5a).box(0.035, 0.022, 0.9, s * 0.4325, 0, 0, 0x5fae5a);
     for (const x of [-1, 1]) for (const z of [-1, 1]) b.box(0.05, 0.08, 0.05, x * 0.43, 0, z * 0.43, C.trim);
-    b.box(0.16, 0.1, 0.14, 0, 0.012, 0, C.trim).gable(0.2, 0.08, 0.18, 0, 0.112, 0, 0x4f9a50);
+    for (const x of n) b.box(0.16, 0.1, 0.14, x, 0.012, 0, C.trim).gable(0.2, 0.08, 0.18, x, 0.112, 0, 0x4f9a50);
     return { h: 0.2 };
   },
-  (b) => {
+  (b, n) => {
     b.box(0.9, 0.012, 0.9, 0, 0, 0, 0xb5d6ef);
     for (const o of [-0.34, 0, 0.34]) b.box(0.9 * Math.SQRT2 - 2 * Math.abs(o) - 0.12, 0.02, 0.07, o * Math.SQRT1_2, 0, o * Math.SQRT1_2, 0x4d8fd0, 0, Math.PI / 4);
-    b.box(0.2, 0.1, 0.14, 0, 0.02, 0, C.trim).box(0.24, 0.035, 0.18, 0, 0.12, 0, 0x2f6fb5);
+    for (const x of n) b.box(0.2, 0.1, 0.14, x, 0.02, 0, C.trim).box(0.24, 0.035, 0.18, x, 0.12, 0, 0x2f6fb5);
     return { h: 0.2 };
   },
-  (b) => {
+  (b, n) => {
     b.box(0.9, 0.012, 0.9, 0, 0, 0, 0xf0d58a);
     for (const o of [-0.2, 0.2]) b.box(0.9, 0.02, 0.05, 0, 0, o, 0xb88a2a).box(0.05, 0.02, 0.9, o, 0, 0, 0xb88a2a);
-    b.box(0.18, 0.09, 0.14, -0.02, 0.02, 0, C.trim).box(0.045, 0.2, 0.045, 0.07, 0.02, 0, 0x8a6a22);
+    for (const x of n) b.box(0.18, 0.09, 0.14, x - 0.02, 0.02, 0, C.trim).box(0.045, 0.2, 0.045, x + 0.07, 0.02, 0, 0x8a6a22);
     return { h: 0.25 };
   },
 ];
@@ -482,7 +483,9 @@ export function createModels() {
     res: res.map((lv, l) => set(lv, 11 + l * 100)),
     com: com.map((lv, l) => set(lv, 17 + l * 100)),
     ind: ind.map((lv, l) => set(lv, 23 + l * 100)),
-    lots: set(lots, 5),
+    // Density order: dense, light, medium.
+    lots: lots.map((lot) => [[-0.28, 0, 0.28], [0], [-0.15, 0.15]].map((xs) => make((b) => lot(b, xs), 5))),
+    ...createCivic(C, tree, make),
     park: set(park, 31),
     coal: make(coal, 41),
     windTower: make(windTower, 43),

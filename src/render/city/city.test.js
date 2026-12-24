@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { SIZE, N, KIND, idx } from '../../sim/constants.js';
+import { SIZE, N, KIND, DENSITY, TERRAIN, idx, sizeOf, footprint } from '../../sim/constants.js';
+import { buildingSite } from '../city.js';
+import { WHEEL_HUB } from './civic.js';
+import { createPlane, RUNWAY } from './plane.js';
 import { createModels } from './models.js';
 import { roadGeometry } from './roads.js';
 import { Batch } from './batch.js';
@@ -11,7 +14,23 @@ const box = (geo) => { geo.computeBoundingBox(); return geo.boundingBox; };
 
 test('every model fits its tile and sits on the ground', () => {
   const m = createModels();
-  const all = [...m.res.flat(), ...m.com.flat(), ...m.ind.flat(), ...m.lots, ...m.park, m.coal, m.windTower, m.school, m.clinic];
+  const all = [...m.res.flat(), ...m.com.flat(), ...m.ind.flat(), ...m.lots.flat(), ...m.park, m.coal, m.windTower, m.school, m.clinic, ...m.rubble];
+  assert.equal(m.rubble.length, 3);
+  for (const name of ['police', 'fire', 'pump', 'watertower', 'statue', 'solar', 'university', 'mayor', 'wheel', 'nuclear', 'stadium', 'seaport', 'airport']) {
+    const half = sizeOf(KIND[name.toUpperCase()]) / 2, b = box(m[name].geo);
+    assert.ok(b.min.x >= -half && b.max.x <= half && b.min.z >= -half && b.max.z <= half, `${name} footprint`);
+    assert.ok(b.min.y === 0 && b.max.y < 3 && m[name].h > 0, `${name} height`);
+  }
+  const p = m.wheelRotor.geo.attributes.position;
+  for (let j = 0; j < p.count; j++) {
+    const r = Math.hypot(p.getX(j), p.getY(j));
+    assert.ok(r <= 1 && Math.abs(p.getZ(j)) <= 1 && WHEEL_HUB >= r && WHEEL_HUB + r < 3, 'wheel fits throughout a turn');
+  }
+  for (let k = 0; k < 3; k++) {
+    const counts = new Set();
+    for (const d of Object.values(DENSITY)) counts.add(m.lots[k][d].geo.attributes.position.count);
+    assert.equal(counts.size, 3, 'light, medium and dense lots have distinct silhouettes');
+  }
   for (const [k, model] of all.entries()) {
     const b = box(model.geo);
     assert.ok(b.min.x >= -0.5 && b.max.x <= 0.5 && b.min.z >= -0.5 && b.max.z <= 0.5, `model ${k} overhangs its tile`);
@@ -21,6 +40,53 @@ test('every model fits its tile and sits on the ground', () => {
     const b = box(roadGeometry(k & 15, k > 15));
     assert.ok(b.min.x >= -0.5 && b.max.x <= 0.5 && b.min.z >= -0.5 && b.max.z <= 0.5, `road ${k} overhangs its tile`);
   }
+});
+
+test('one airport instance at the footprint centre uses services and roads at opposite corners', () => {
+  const w = { kind: new Uint8Array(N), level: new Uint8Array(N), variant: new Uint8Array(N), powered: new Uint8Array(N), roadAccess: new Uint8Array(N) };
+  const tiles = footprint(KIND.AIRPORT, 11, 18).map(({ x, y }) => idx(x, y));
+  tiles.forEach((i, part) => { w.kind[i] = KIND.AIRPORT; w.level[i] = part; });
+  w.powered[tiles[3]] = 1;
+  w.roadAccess[tiles[12]] = 1;
+  w.kind[idx(9, 20)] = KIND.ROAD;
+  assert.deepEqual(tiles.map((i) => buildingSite(w, i)).filter(Boolean), [
+    { x: 12 - SIZE / 2, z: 19 - SIZE / 2, rot: 3, power: true, access: true },
+  ]);
+});
+
+test('waterfront buildings turn the pipe and quay to water rather than the street', () => {
+  const w = { kind: new Uint8Array(N), level: new Uint8Array(N), variant: new Uint8Array(N), terrain: new Uint8Array(N), powered: new Uint8Array(N), roadAccess: new Uint8Array(N) };
+  const i = idx(4, 4);
+  w.kind[i - SIZE] = KIND.ROAD;
+  for (const k of [KIND.PUMP, KIND.SEAPORT]) {
+    w.kind[i] = k;
+    const shore = idx(4 + sizeOf(k), 3 + sizeOf(k));
+    w.terrain[shore] = TERRAIN.WATER;
+    assert.equal(buildingSite(w, i).rot, 1);
+    w.terrain[shore] = TERRAIN.GRASS;
+  }
+});
+
+test('an airliner leaves and returns to the rotated runway, freezes with time and stops without service', () => {
+  const scene = new THREE.Scene(), fly = createPlane(scene, new THREE.MeshBasicMaterial());
+  const plane = scene.children[0], m = plane.instanceMatrix.array;
+  const draw = (time) => fly(time, 8, 4, 0, 1, true);
+  draw(0);
+  assert.ok(Math.abs(m[12] - (8 + RUNWAY)) < 1e-5 && m[13] < 0.1 && m[14] === 4);
+  const rest = m.slice();
+  draw(3);
+  assert.ok(m[14] < 4 && Math.abs(m[12] - (8 + RUNWAY)) < 0.05);
+  draw(16);
+  assert.ok(m[13] > 3);
+  const flight = m.slice();
+  draw(16);
+  assert.deepEqual(m, flight);
+  draw(36);
+  assert.ok(m[13] < 0.1 && Math.abs(m[14] - 4) < 1e-5);
+  draw(39);
+  assert.deepEqual(m, rest);
+  fly(40, 8, 4, 0, 1, false);
+  assert.equal(plane.visible, false);
 });
 
 test('a batch keeps its instances when it grows', () => {

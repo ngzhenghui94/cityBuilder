@@ -69,6 +69,12 @@ test('rails: bridges, level crossings between junctions only, stations on straig
   w.terrain[at(20, 50)] = TERRAIN.WATER;
   assert.equal(canPlace(w, T.rail, 20, 50).cost, T.rail.cost * 5, 'a railway bridge costs five times as much');
   assert.equal(canPlace(w, T.station, 20, 50).ok, false, 'no station on water');
+  const bridge = at(20, 50);
+  assert.ok(applyTool(w, T.rail, 20, 50));
+  assert.equal(canPlace(w, T.station, 20, 50).reason, 'a station cannot stand on a bridge');
+  w.kind[bridge] = KIND.STATION; // earlier versions allowed it, then refused to open the save
+  assert.equal(deserialize(serialize(w)).kind[bridge], KIND.STATION);
+  w.kind[bridge] = KIND.RAIL;
 
   assert.equal(applyTool(w, T.station, 13, 37), true, 'a station on straight track');
   assert.equal(w.kind[at(13, 37)], KIND.STATION);
@@ -160,7 +166,7 @@ test('lines survive save and load, the city carries on the same, and bad line da
   for (const [name, patch] of Object.entries(bad)) assert.throws(() => deserialize(JSON.stringify({ ...good, ...patch })), Error, name);
 
   // a version 1 save (before transit) still loads, with no lines
-  const v1 = { ...good, v: 1, lines: undefined, nextLine: undefined, level: btoa(String.fromCharCode(...new Uint8Array(N))), kind: btoa(String.fromCharCode(...w.kind.map((k) => (k > KIND.HIGHWAY ? 0 : k)))) };
+  const v1 = { ...good, v: 1, taxRate: ECON.defaultTax, lines: undefined, nextLine: undefined, level: btoa(String.fromCharCode(...new Uint8Array(N))), kind: btoa(String.fromCharCode(...w.kind.map((k) => (k > KIND.HIGHWAY ? 0 : k)))) };
   const old = deserialize(JSON.stringify(v1));
   assert.deepEqual([old.lines, old.nextLine], [[], 1]);
 });

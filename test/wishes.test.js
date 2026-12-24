@@ -51,6 +51,7 @@ test('out-of-order wishes survive a partial save and a growing neighbourhood fin
   addLine(w, 'bus', [idx(27, 32), idx(32, 32), idx(36, 32)]);
   applyTool(w, T.wind, 26, 32);
   applyTool(w, T.coal, 37, 32);
+  assert.ok(applyTool(w, T.watertower, 29, 29));
   assert.deepEqual(updateWishes(w).earned.map((v) => v.id), ['wind', 'bus']);
   for (let i = 0; i < 250; i++) tick(w);
   assert.deepEqual(updateWishes(w).earned.map((v) => v.id), ['com', 'res']);
